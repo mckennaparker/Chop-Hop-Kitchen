@@ -596,7 +596,7 @@ MonoBehaviour:
   onStirStopped:
     m_PersistentCalls:
       m_Calls: []
-  showDebugLogs: 0
+  showDebugLogs: 1
 --- !u!114 &91401449
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -2447,7 +2447,6 @@ MonoBehaviour:
     highlightWidth: 0.01
     lineGap: 0.003
     minCutSpacing: 0.035
-    minSlice: 0.018
     pieceLayer: Fragment
     pieceMass: 0.2
     separationSpeed: 0.12
@@ -3060,9 +3059,10 @@ MonoBehaviour:
   conductor: {fileID: 2112674680}
   substeps: 4
   completionMargin: 0.01
-  lineLeniency: 0.015
   chopDepth: 0.1
   entryHeight: 0.3
+  rearmHeight: 0.5
+  showDebugLogs: 1
   highlightHeight: 0.2
   haptics: 1
   cutStartAmplitude: 0.15
@@ -3119,7 +3119,7 @@ MonoBehaviour:
   swipeColor: {r: 1, g: 1, b: 1, a: 0.9}
   hitColor: {r: 1, g: 0.8, b: 0.25, a: 1}
   flashTime: 0.35
-  showDebugLogs: 0
+  showDebugLogs: 1
 --- !u!1 &781736828
 GameObject:
   m_ObjectHideFlags: 0

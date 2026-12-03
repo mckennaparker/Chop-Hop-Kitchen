@@ -176,7 +176,14 @@ public class StirDetector : MonoBehaviour
         bool resuming = clock - lastStirringTime <= resumeWindow; // just stopped: picking back up is easier
         bool starts = circling >= (resuming ? keepDegrees : startDegrees) && consistency >= minConsistency;
         bool keeps = circling >= keepDegrees;
-        SetStirring(insideOrGrace && moving && (IsStirring ? keeps : starts));
+        bool stir = insideOrGrace && moving && (IsStirring ? keeps : starts);
+        if (showDebugLogs && IsStirring && !stir)
+            Debug.Log($"[Stir] {Stamp} stopped: " + (!insideOrGrace ? "the tip left the pot"
+                : !moving ? $"the tip stopped moving (slower than {minimumTipSpeed:F2} m/s for {stopWhenStillAfter:F2}s)"
+                : $"only {circling:F0} degrees of circling in the last {stirWindow:F1}s (needs {keepDegrees:F0})"), this);
+        if (showDebugLogs && IsStirring && Time.unscaledDeltaTime > maxFrameTime)
+            Debug.Log($"[Stir] {Stamp} long frame while stirring", this);
+        SetStirring(stir);
 
         liveRate = IsStirring ? RecentDegrees(rateWindow) / rateWindow : 0f;
 
@@ -276,13 +283,15 @@ public class StirDetector : MonoBehaviour
         windowDegrees = windowAbsDegrees = 0f;
     }
 
+    string Stamp => conductor != null ? $"song {conductor.SongTime:F2}s, frame {Time.unscaledDeltaTime * 1000f:F0}ms," : "";
+
     void SetStirring(bool stirring)
     {
         if (stirring == IsStirring) return;
         IsStirring = stirring;
         lapAccum = 0f;
 
-        if (showDebugLogs) Debug.Log($"StirDetector: stirring {(stirring ? "started" : "stopped")}.", this);
+        if (showDebugLogs && stirring) Debug.Log($"[Stir] {Stamp} started", this);
         if (stirring) onStirStarted?.Invoke();
         else onStirStopped?.Invoke();
     }

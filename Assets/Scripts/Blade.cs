@@ -23,6 +23,10 @@ public class Blade : MonoBehaviour
     [SerializeField, Range(-1f, 1f)] float chopDepth = 0.1f;
     [Tooltip("A chop has to come in from above: the edge must first touch the ingredient higher than this (same scale).")]
     [SerializeField, Range(-1f, 1f)] float entryHeight = 0.3f;
+    [Tooltip("After a chop, lifting the edge back up to this height (same scale) readies the next chop, without having to lift it clear of the ingredient.")]
+    [SerializeField, Range(-1f, 1.2f)] float rearmHeight = 0.5f;
+    [Tooltip("Log each chop and why one didn't count (diagnostics).")]
+    [SerializeField] bool showDebugLogs;
     [Tooltip("While the edge is within this height (meters) above an ingredient, the guide line nearest to it lights up: the one a cut there uses up.")]
     [SerializeField, Min(0f)] float highlightHeight = 0.2f;
 
@@ -190,17 +194,27 @@ public class Blade : MonoBehaviour
                 insideIngredient = true;
                 chopArmed = c.depth >= entryHeight; // came in from above (not sliding in from the side)
                 if (chopArmed) Pulse(cutStartAmplitude, cutStartDuration);
+                else if (showDebugLogs) Debug.Log($"[Chop] {Stamp} edge entered the {c.ingredient.Type.name} low (at {c.depth:F2} of its radius, needs {entryHeight:F2} or higher): from the side, not a chop", this);
+            }
+            else if (!chopArmed && c.depth >= rearmHeight)
+            {
+                chopArmed = true; // lifted back up inside it: ready for the next chop
+                Pulse(cutStartAmplitude, cutStartDuration);
             }
             if (chopArmed && c.depth <= chopDepth)
             {
                 chopArmed = false; // one chop per stroke, cut exactly where it lands: guides are only a suggestion
                 bool sliced = c.ingredient.CutAt(c.piece, c.x);
                 Pulse(sliced ? chopAmplitude : cutStartAmplitude, chopDuration);
-                if (conductor != null) conductor.RegisterAction(ActionType.Chop);
+                bool hit = conductor != null && conductor.RegisterAction(ActionType.Chop);
+                if (showDebugLogs)
+                    Debug.Log($"[Chop] {Stamp} chop on the {c.ingredient.Type.name}: {(sliced ? "sliced" : "nothing to slice there (a piece's end)")}, {(hit ? "hit a note" : "NO NOTE in its window")}", this);
                 break;
             }
         }
     }
+
+    string Stamp => conductor != null ? $"song {conductor.SongTime:F2}s, frame {Time.unscaledDeltaTime * 1000f:F0}ms," : "";
 
     // where the edge segment a-b is relative to the ingredients' pieces: the deepest piece it's in. With
     // `highlight`, also lights up the guide line nearest to where the edge is over an ingredient.

@@ -160,6 +160,19 @@ public class BoardSwipeDetector : MonoBehaviour
             ResetStroke(); // left the board: the stroke is over
         }
 
+        if (!OnBoard && showDebugLogs && Mathf.Abs(contactPoint.x) <= half.x && Mathf.Abs(contactPoint.z) <= half.y
+                 && low.y > contactHeight && low.y < contactHeight + 0.1f && now - lastHighLog > 0.4f)
+        {
+            // over the board but too high to count: worth knowing if a swipe was meant
+            float speed = Time.deltaTime > 0f ? Mathf.Abs(contactPoint.x - lastHighX) / Time.deltaTime : 0f;
+            if (speed >= minSwipeSpeed)
+            {
+                lastHighLog = now;
+                Debug.Log($"[Swipe] {Stamp} fast sweep over the board but the edge is {low.y * 100f:F1}cm up (counts from {contactHeight * 100f:F0}cm down)", this);
+            }
+        }
+        lastHighX = contactPoint.x;
+
         while (samples.Count > 0 && now - samples[0].time > swipeWindow) samples.RemoveAt(0);
 
         Vector3 velocity = CurrentVelocity(now);
@@ -182,6 +195,7 @@ public class BoardSwipeDetector : MonoBehaviour
         float sign = Mathf.Abs(SpeedAlong) < strokeStartSpeed ? 0f : Mathf.Sign(SpeedAlong);
         if (!hasStroke || sign == 0f || (strokeSign != 0f && sign != strokeSign))
         {
+            if (hasStroke && strokeSign != 0f) ReportNearMiss(sign == 0f ? "slowed down" : "turned around");
             strokeOrigin = contact;
             hasStroke = true;
         }
@@ -202,8 +216,32 @@ public class BoardSwipeDetector : MonoBehaviour
         bool fast = Mathf.Abs(SpeedAlong) >= minSwipeSpeed;
         bool straight = along * dir > 0f && Mathf.Abs(along) >= straightness * planar;
         bool far = stroke >= minSwipeDistance || (stroke >= minSweepDistance && StartedAtIngredients(dir));
-        if (far && fast && straight) Swipe(dir > 0f ? SwipeDirection.Right : SwipeDirection.Left);
+        if (far && fast && straight)
+        {
+            Swipe(dir > 0f ? SwipeDirection.Right : SwipeDirection.Left);
+            nearMiss = null;
+        }
+        else if (showDebugLogs && Mathf.Abs(SpeedAlong) >= minSwipeSpeed * 0.6f)
+        {
+            // remember the closest this stroke came; logged when the stroke ends without a swipe
+            nearMiss = $"{(dir > 0f ? "right" : "left")} at {Mathf.Abs(SpeedAlong):F2} m/s (needs {minSwipeSpeed:F2}), " +
+                       $"{stroke * 100f:F1}cm so far (needs {minSwipeDistance * 100f:F0}, or {minSweepDistance * 100f:F0} from behind the ingredients), " +
+                       $"{(straight ? "straight" : "NOT straight")}";
+        }
     }
+
+    float lastHighX;
+    string nearMiss;     // diagnostics: why the current fast stroke hasn't counted (null = nothing to report)
+    float lastHighLog = -10f;
+
+    void ReportNearMiss(string why)
+    {
+        if (nearMiss != null && showDebugLogs)
+            Debug.Log($"[Swipe] {Stamp} no swipe ({why}): best was {nearMiss}", this);
+        nearMiss = null;
+    }
+
+    string Stamp => conductor != null ? $"song {conductor.SongTime:F2}s, frame {Time.unscaledDeltaTime * 1000f:F0}ms," : "";
 
     readonly List<Vector3> scratchCenters = new();
 
@@ -313,6 +351,7 @@ public class BoardSwipeDetector : MonoBehaviour
 
     void ResetStroke()
     {
+        ReportNearMiss("left the board");
         samples.Clear();
         armed = true;
         hasStroke = false;
