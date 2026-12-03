@@ -95,6 +95,7 @@ public class TicketView : MonoBehaviour
             Image icon = Instantiate(iconPrefab, iconRow);
             icon.sprite = style.icon;
             icon.color = style.color;
+            icon.rectTransform.localScale = ActionStyles.IconScale(note);
 
             // tell the player where to turn on the first step and whenever the station changes
             if (note.IsHold) holdTails.Add((note, CreateHoldTail(), style.color));

@@ -5,7 +5,9 @@ using UnityEngine;
 //   1. a few beats ahead, a marker appears on the board where each cuttable will go (ticket color, pulsing
 //      on the beat), so the player can see what's coming while finishing the previous order;
 //   2. shortly before the order's first chop, the real cuttables pop in on top of their markers;
-//   3. after the order is finished, its leftovers are cleared.
+//   3. a chop swipe that hits its note flings the order's cut pieces off the board along an arc: left into
+//      the pot (to be stirred), right onto the plate at the plating station;
+//   4. after the order is finished, its leftovers are cleared.
 // One slot per chop note, by its beat within the measure, across the board from right to left.
 public class CuttingStation : MonoBehaviour
 {
@@ -33,6 +35,13 @@ public class CuttingStation : MonoBehaviour
     [SerializeField, Range(0f, 1f)] float markerAlpha = 0.75f;
     [Tooltip("How much the markers pulse on each beat (0 = steady).")]
     [SerializeField, Range(0f, 1f)] float markerBeatPulse = 0.35f;
+
+    [Header("Chop swipe")]
+    [Tooltip("Where a chop swipe to the left sends the cut pieces (the pot).")]
+    [SerializeField] IngredientTarget leftTarget;
+    [Tooltip("Where a chop swipe to the right sends the cut pieces (the plate at the plating station).")]
+    [SerializeField] IngredientTarget rightTarget;
+    [SerializeField] FlightSettings flight = new();
 
     [Header("Pooling")]
     [SerializeField] int prewarmCount = 8;     // at least the most cuttables any ticket needs
@@ -70,6 +79,7 @@ public class CuttingStation : MonoBehaviour
         if (conductor == null) return;
         conductor.SongStarted += OnSongStarted;
         conductor.TicketFinished += OnTicketFinished;
+        conductor.NoteHit += OnNoteHit;
     }
 
     void OnDisable()
@@ -77,6 +87,7 @@ public class CuttingStation : MonoBehaviour
         if (conductor == null) return;
         conductor.SongStarted -= OnSongStarted;
         conductor.TicketFinished -= OnTicketFinished;
+        conductor.NoteHit -= OnNoteHit;
     }
 
     void Awake()
@@ -163,33 +174,73 @@ public class CuttingStation : MonoBehaviour
         UpdateMarkers(now, spb);
     }
 
-    // spawnLeadBeats before the first chop, but not while the previous order's chops are still due
-    // (they share the board's slots), and never later than minSpawnLeadSeconds before the first chop
+    // spawnLeadBeats before the first chop, but not while the previous order's chops or chop swipe are still
+    // due (spawning clears the board), and never later than minSpawnLeadSeconds before the first chop
     double SpawnTime(int ticketIndex, double firstChop, double spb)
     {
         double time = firstChop - spawnLeadBeats * spb;
 
         for (int i = ticketIndex - 1; i >= 0; i--)
         {
-            if (!TryGetChopTimes(conductor.Song.tickets[i], out _, out double previousLastChop)) continue;
-            time = System.Math.Max(time, previousLastChop + 0.15);
+            if (!TryGetChopTimes(conductor.Song.tickets[i], out _, out double previousLastBoardAction)) continue;
+            time = System.Math.Max(time, previousLastBoardAction + 0.15);
             break;
         }
 
         return System.Math.Min(time, firstChop - minSpawnLeadSeconds);
     }
 
-    static bool TryGetChopTimes(Ticket ticket, out double first, out double last)
+    // first chop, and last action on the board (chop or chop swipe); false if the order has no chops
+    static bool TryGetChopTimes(Ticket ticket, out double firstChop, out double lastBoardAction)
     {
-        first = double.MaxValue;
-        last = double.MinValue;
+        firstChop = double.MaxValue;
+        lastBoardAction = double.MinValue;
         foreach (Note n in ticket.notes)
         {
-            if (n.type != ActionType.Chop) continue;
-            if (n.time < first) first = n.time;
-            if (n.time > last) last = n.time;
+            if (n.type == ActionType.Chop && n.time < firstChop) firstChop = n.time;
+            // a swipe can come well after its beat (it has a wide window): the board stays until it's closed
+            double until = n.type == ActionType.ChopSwipe ? n.time + n.lateWindow : n.time;
+            if ((n.type is ActionType.Chop or ActionType.ChopSwipe) && until > lastBoardAction) lastBoardAction = until;
         }
-        return first != double.MaxValue;
+        return firstChop != double.MaxValue;
+    }
+
+    // ---------- Chop swipe ----------
+
+    readonly List<Transform> scratchPieces = new();
+
+    void OnNoteHit(Note note, double delta)
+    {
+        if (note.type == ActionType.ChopSwipe) Fling(note.ticket, note.direction);
+    }
+
+    // sends the order's cut pieces to the swipe's target, leading pieces (furthest along the swipe) first
+    public void Fling(Ticket ticket, SwipeDirection direction)
+    {
+        IngredientTarget target = direction == SwipeDirection.Left ? leftTarget
+                                : direction == SwipeDirection.Right ? rightTarget : null;
+        if (target == null)
+        {
+            Debug.LogWarning($"CuttingStation: no target for a chop swipe to the {direction}", this);
+            return;
+        }
+        if (ticket == null || !cuttablesByTicket.TryGetValue(ticket, out var cuttables)) return;
+
+        scratchPieces.Clear();
+        foreach (Cuttable c in cuttables) if (c != null) c.TakeHalves(scratchPieces);
+        if (scratchPieces.Count == 0) return;
+
+        Vector3 along = cuttingBoard != null ? cuttingBoard.transform.right : Vector3.right;
+        if (direction == SwipeDirection.Left) along = -along;
+        scratchPieces.Sort((a, b) => Vector3.Dot(b.position, along).CompareTo(Vector3.Dot(a.position, along)));
+
+        Color color = GetTicketColor(ticket);
+        for (int i = 0; i < scratchPieces.Count; i++)
+        {
+            if (scratchPieces[i].TryGetComponent(out CutPiece cut)) cut.ticket = ticket; // so the right waiter serves it
+            IngredientFlight.Launch(scratchPieces[i], target, false, flight.stagger * i, color, flight);
+        }
+        scratchPieces.Clear();
     }
 
     // ---------- Markers ----------

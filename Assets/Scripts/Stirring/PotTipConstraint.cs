@@ -74,9 +74,11 @@ public class PotTipConstraint : XRBaseGrabTransformer
         base.OnGrab(grabInteractable);
         CachePoints(grabInteractable); // the grip may have changed (forehand / backhand)
 
-        // start engaged if the spoon is grabbed while already in the pot, so it doesn't jump
+        // start engaged if the spoon is grabbed while already in the pot (so it doesn't pass out through the
+        // wall), but fade the correction in: the spoon jumps to the hand on grab, and snapping it to full tilt
+        // in that same frame jerks it around
         engaged = tip != null && pot != null && pot.Contains(tip.position);
-        weight = engaged ? 1f : 0f;
+        weight = 0f;
         lastTilt = Quaternion.identity;
         lastWeightTime = Time.time;
         touching = false;

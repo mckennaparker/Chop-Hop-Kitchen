@@ -1,29 +1,30 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-// Colors the pot by the state of the current stir (hold) note:
-//   grey   - the stir note is due and the player isn't stirring (or they dropped / missed it)
-//   yellow -> green - the player is stirring through the note: one smooth ramp from the start color
-//            (yellow) to the completed color (green), following how far through the note they are
-//   green  - the note was completed
-// Outside stir notes the renderers show their own materials.
+// Colors the SOUP (only the soup: put just the soup surface renderer in the list) by how well the current
+// stir note is going: it starts brown and cooks toward a deep golden yellow as the player stirs through the
+// note (following how much of the note they've stirred), and is fully golden once the stir is completed.
+// It stays golden until a waiter collects the soup; the pot then refills with fresh (brown) soup. Ingredients
+// landing in the pot don't change it.
 public class PotStirColor : MonoBehaviour
 {
     [SerializeField] Conductor conductor;
-    [Tooltip("Renderers to tint. Empty = this object's renderer.")]
+    [Tooltip("When a waiter collects soup from this pot, the soup goes back to raw.")]
+    [SerializeField] PotContents pot;
+    [Tooltip("The soup renderer(s) to tint. Empty = this object's renderer. Don't add the pot itself.")]
     [SerializeField] List<Renderer> renderers = new();
 
     [Header("Colors")]
-    [SerializeField] Color missingGrey = new(0.45f, 0.45f, 0.45f);
-    [Tooltip("Color at the start of a stir note. While stirring it ramps to Completed Green by the note's end.")]
-    [SerializeField] Color holdingYellow = new(0.95f, 0.8f, 0.05f);
-    [SerializeField] Color completedGreen = new(0.05f, 0.8f, 0.15f);
+    [Tooltip("Uncooked soup.")]
+    [SerializeField] Color rawColor = new(0.36f, 0.22f, 0.11f);
+    [Tooltip("Fully stirred soup.")]
+    [SerializeField] Color cookedColor = new(0.95f, 0.68f, 0.1f);
 
     [Header("Timing")]
-    [Tooltip("Beats before a stir note's start that the pot turns grey, as a cue to start stirring. 0 = only once it's due.")]
-    [SerializeField, Min(0f)] float cueBeats = 1f;
-    [Tooltip("Seconds the result (green / grey) stays after the note ends.")]
-    [SerializeField, Min(0f)] float resultHoldTime = 0.6f;
+    [Tooltip("Beats before a stir note's start that the soup starts following it.")]
+    [SerializeField, Min(0f)] float resetBeats = 0f;
+    [Tooltip("How quickly the color follows the stirring (higher = snappier).")]
+    [SerializeField, Min(0.1f)] float followSpeed = 4f;
 
     [SerializeField] bool showDebugLogs;
 
@@ -31,10 +32,10 @@ public class PotStirColor : MonoBehaviour
     static readonly int ColorId = Shader.PropertyToID("_Color");
 
     MaterialPropertyBlock block;
-    int nextNote;          // index into Song.notes; every stir note before it is over
-    Color? shownColor;     // null = original materials
-    Note loggedNote;
-    HoldState loggedState;
+    int nextNote;         // index into Song.notes of the next stir note not yet started
+    Note current;         // the stir note the soup is showing
+    bool served;          // the soup cooked by `current` has been collected: fresh soup in the pot
+    float cooked, shown = -1f;
     Judgement loggedResult;
 
     void Awake()
@@ -42,92 +43,82 @@ public class PotStirColor : MonoBehaviour
         block = new MaterialPropertyBlock();
         if (renderers.Count == 0 && TryGetComponent(out Renderer own)) renderers.Add(own);
         renderers.RemoveAll(r => r == null);
-        Show(null);
+        Apply(0f);
     }
 
     void OnEnable()
     {
         if (conductor != null) conductor.SongStarted += OnSongStarted;
+        if (pot != null) pot.Scooped += OnScooped;
     }
 
     void OnDisable()
     {
         if (conductor != null) conductor.SongStarted -= OnSongStarted;
-        Show(null);
+        if (pot != null) pot.Scooped -= OnScooped;
     }
 
-    void OnSongStarted() => nextNote = 0;
+    // only resets a soup that's done; one the player is in the middle of stirring keeps cooking
+    void OnScooped()
+    {
+        if (current == null || current.judged) served = true;
+    }
+
+    void OnSongStarted()
+    {
+        nextNote = 0;
+        current = null;
+        served = false;
+        cooked = 0f;
+        Apply(0f);
+    }
 
     void Update()
     {
-        if (conductor == null || conductor.Song == null || !conductor.IsPlaying)
-        {
-            Show(null);
-            return;
-        }
+        if (conductor != null && conductor.Song != null && conductor.IsPlaying) FindCurrentNote();
 
-        Note note = CurrentStirNote();
-        Show(note != null ? ColorFor(note) : null);
-        LogChanges(note);
+        float target = current != null && !served ? conductor.HoldCoverage(current) : 0f;
+        // cooks up quickly; going back to raw (a new batch) is a gentler fade
+        float speed = target > cooked ? followSpeed : followSpeed * 0.5f;
+        cooked = Mathf.Lerp(cooked, target, 1f - Mathf.Exp(-speed * Time.deltaTime));
+        if (Mathf.Abs(cooked - target) < 0.002f) cooked = target;
+        Apply(cooked);
+
+        if (showDebugLogs && current != null && current.result != loggedResult)
+        {
+            loggedResult = current.result;
+            Debug.Log($"PotStirColor: stir beat {current.beat}: {current.result}, coverage {conductor.HoldCoverage(current):P0}", this);
+        }
     }
 
-    // the stir note whose cue has begun and whose result hasn't faded yet
-    Note CurrentStirNote()
+    // the latest stir note that's coming up (within resetBeats) or has started
+    void FindCurrentNote()
     {
         var notes = conductor.Song.notes;
-        double now = conductor.SongTime;
-
-        while (nextNote < notes.Count &&
-               (notes[nextNote].type != ActionType.Stir || now > notes[nextNote].endTime + resultHoldTime))
+        double resetLead = resetBeats * conductor.Song.SecondsPerBeat;
+        while (nextNote < notes.Count)
+        {
+            Note n = notes[nextNote];
+            if (n.type != ActionType.Stir) { nextNote++; continue; }
+            if (conductor.SongTime < n.time - resetLead) break;
+            current = n; // cooks with this note from here on
+            served = false;
             nextNote++;
-
-        if (nextNote >= notes.Count) return null;
-
-        Note note = notes[nextNote];
-        double cueStart = note.time - cueBeats * conductor.Song.SecondsPerBeat;
-        return now >= cueStart ? note : null;
+        }
     }
 
-    Color? ColorFor(Note note)
+    void Apply(float amount)
     {
-        if (note.judged)
-            return note.result == Judgement.Miss ? missingGrey : completedGreen;
-
-        if (note.holdState == HoldState.Holding)
-            return Color.Lerp(holdingYellow, completedGreen, conductor.HoldProgress(note));
-
-        return missingGrey; // due (or about to be) and not being stirred
-    }
-
-    void Show(Color? color)
-    {
-        if (color == shownColor && block != null) return;
-        shownColor = color;
-
+        if (Mathf.Abs(amount - shown) < 0.001f) return;
+        shown = amount;
+        Color c = Color.Lerp(rawColor, cookedColor, amount);
         foreach (Renderer r in renderers)
         {
             if (r == null) continue;
-            if (color is Color c)
-            {
-                r.GetPropertyBlock(block);
-                block.SetColor(BaseColorId, c);
-                block.SetColor(ColorId, c);
-                r.SetPropertyBlock(block);
-            }
-            else
-            {
-                r.SetPropertyBlock(null); // back to the material's own color
-            }
+            r.GetPropertyBlock(block);
+            block.SetColor(BaseColorId, c);
+            block.SetColor(ColorId, c);
+            r.SetPropertyBlock(block);
         }
-    }
-
-    void LogChanges(Note note)
-    {
-        if (!showDebugLogs || note == null) return;
-        if (note == loggedNote && note.holdState == loggedState && note.result == loggedResult) return;
-        loggedNote = note;
-        loggedState = note.holdState;
-        loggedResult = note.result;
-        Debug.Log($"PotStirColor: stir beat {note.beat}-{note.endBeat}: {note.holdState} {note.result}", this);
     }
 }

@@ -14,9 +14,22 @@ public class ActionStyles : ScriptableObject
         public ActionType type;
         public string label;   // shown on the step, e.g. "Chop"
         public string station; // shown when the player has to turn, e.g. "Stove"
-        public Sprite icon;
+        public Sprite icon;    // swipes: an arrow pointing RIGHT; it's mirrored for left swipes
         public Color color = Color.white;
+        [Tooltip("Swipes only: where a left / right swipe sends the food, shown under the label, e.g. \"To pot\".")]
+        public string leftHint, rightHint;
+
+        public string Hint(SwipeDirection direction) => direction switch
+        {
+            SwipeDirection.Left => leftHint,
+            SwipeDirection.Right => rightHint,
+            _ => "",
+        };
     }
+
+    // swipe icons are drawn pointing right; mirror them for left swipes
+    public static Vector3 IconScale(Note note) =>
+        note != null && note.direction == SwipeDirection.Left ? new Vector3(-1f, 1f, 1f) : Vector3.one;
 
     [SerializeField] List<Entry> entries = new();
 
@@ -58,6 +71,7 @@ public class ActionStyles : ScriptableObject
             new() { type = ActionType.Chop,  label = "Chop",  station = "Cutting board", color = new Color(0.85f, 0.35f, 0.19f) },
             new() { type = ActionType.Stir,  label = "Stir",  station = "Stove",         color = new Color(0.11f, 0.62f, 0.46f) },
             new() { type = ActionType.Plate, label = "Plate", station = "Pass",          color = new Color(0.50f, 0.47f, 0.87f) },
+            new() { type = ActionType.ChopSwipe,  label = "Swipe", station = "Cutting board", color = new Color(0.95f, 0.55f, 0.15f), leftHint = "To pot", rightHint = "To plate" },
         };
     }
 }

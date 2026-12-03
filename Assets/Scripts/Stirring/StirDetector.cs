@@ -28,7 +28,7 @@ public class StirDetector : MonoBehaviour
 
     [Header("Stir detection")]
     [Tooltip("Tip must move this far (meters, across the pot) between samples. Smaller = smaller circles count.")]
-    [SerializeField, Min(0.002f)] float minStepDistance = 0.01f;
+    [SerializeField, Min(0.002f)] float minStepDistance = 0.007f;
     [Tooltip("Tip speed (m/s) below which the motion doesn't count. Keeps a still or drifting hand from stirring.")]
     [SerializeField, Min(0f)] float minimumTipSpeed = 0.08f;
     [Tooltip("Stirring stops this many seconds after the tip stops moving at stirring speed.")]
@@ -38,10 +38,10 @@ public class StirDetector : MonoBehaviour
     [Tooltip("Stirring is judged on the circling done over this many recent seconds.")]
     [SerializeField, Min(0.1f)] float stirWindow = 0.7f;
     [Tooltip("Degrees of circling within the window needed to START stirring (360 = one full lap).")]
-    [SerializeField, Min(1f)] float startDegrees = 150f;
+    [SerializeField, Min(1f)] float startDegrees = 110f;
     [Tooltip("Degrees of circling within the window needed to KEEP stirring (lower than start, so it doesn't flicker).")]
-    [SerializeField, Min(1f)] float keepDegrees = 80f;
-    [Tooltip("A turn sharper than this between two steps is a reversal (back-and-forth) and wipes the circling so far.")]
+    [SerializeField, Min(1f)] float keepDegrees = 70f;
+    [Tooltip("A turn sharper than this between two steps is a reversal (back-and-forth). Before stirring is recognized it wipes the circling so far; once stirring, a single one is ignored (tracking jitter or a snag on the wall), and real back-and-forth stops the stir by not circling.")]
     [SerializeField, Range(90f, 180f)] float reversalAngle = 155f;
     [Tooltip("Circling speed (degrees per second) that counts as full-strength stirring for sound, haptics and visuals.")]
     [SerializeField, Min(30f)] float fullSpeed = 400f;
@@ -49,6 +49,10 @@ public class StirDetector : MonoBehaviour
     [SerializeField, Min(0.05f)] float rateWindow = 0.3f;
     [Tooltip("How long the tip may leave the pot before stirring stops.")]
     [SerializeField, Min(0f)] float exitGraceTime = 0.2f;
+    [Tooltip("After stirring stops, picking it back up within this many seconds only needs the (lower) keep amount of circling, so a brief stumble doesn't cost a full restart.")]
+    [SerializeField, Min(0f)] float resumeWindow = 0.8f;
+    [Tooltip("Longest frame (seconds) the detector counts. A hitch longer than this (e.g. while things spawn) isn't mistaken for the spoon stopping.")]
+    [SerializeField, Min(0.01f)] float maxFrameTime = 0.05f;
 
     [Header("Haptics")]
     [SerializeField] bool haptics = true;
@@ -83,6 +87,10 @@ public class StirDetector : MonoBehaviour
     float windowAbsDegrees; // sum of their sizes, for the consistency check
     Vector3 prevPoint, prevStep;
     float prevTime, lastInsideTime, lastMoveTime, lapAccum, nextRumbleTime, liveRate;
+    float prevStepStart; // when the previous step began
+    float clock;         // the detector's own time: like Time.time, but a frame hitch only counts as maxFrameTime
+    float lastStirringTime = -10f;
+    float circlingSince; // when the circling now in the window began (the stir is reported as starting then)
     bool hasPrevPoint, hasPrevStep;
 
     public bool IsStirring { get; private set; }
@@ -137,6 +145,7 @@ public class StirDetector : MonoBehaviour
 
     void Update()
     {
+        clock += Mathf.Min(Time.deltaTime, maxFrameTime);
         if ((pot == null && stirZone == null) || stirPoint == null || !IsGrabbed)
         {
             ResetMotion();
@@ -146,7 +155,7 @@ public class StirDetector : MonoBehaviour
         IsInPot = IsTipInPot();
         if (IsInPot)
         {
-            lastInsideTime = Time.time;
+            lastInsideTime = clock;
             Sample();
         }
         else
@@ -158,13 +167,14 @@ public class StirDetector : MonoBehaviour
         PruneWindow();
 
         // stopped moving: whatever circling is in the window is stale
-        bool moving = Time.time - lastMoveTime <= stopWhenStillAfter;
+        bool moving = clock - lastMoveTime <= stopWhenStillAfter;
         if (!moving) ClearWindow();
 
-        bool insideOrGrace = IsInPot || Time.time - lastInsideTime <= exitGraceTime;
+        bool insideOrGrace = IsInPot || clock - lastInsideTime <= exitGraceTime;
         float circling = Mathf.Abs(windowDegrees);
         float consistency = windowAbsDegrees > 0f ? circling / windowAbsDegrees : 0f;
-        bool starts = circling >= startDegrees && consistency >= minConsistency;
+        bool resuming = clock - lastStirringTime <= resumeWindow; // just stopped: picking back up is easier
+        bool starts = circling >= (resuming ? keepDegrees : startDegrees) && consistency >= minConsistency;
         bool keeps = circling >= keepDegrees;
         SetStirring(insideOrGrace && moving && (IsStirring ? keeps : starts));
 
@@ -172,7 +182,9 @@ public class StirDetector : MonoBehaviour
 
         if (IsStirring)
         {
-            if (conductor != null) conductor.HoldAction(ActionType.Stir);
+            lastStirringTime = clock;
+            // recognizing a stir takes some circling; tell the conductor when it really began
+            if (conductor != null) conductor.HoldAction(ActionType.Stir, Mathf.Clamp(clock - circlingSince, 0f, stirWindow));
             Rumble();
         }
     }
@@ -184,7 +196,7 @@ public class StirDetector : MonoBehaviour
         if (!hasPrevPoint)
         {
             prevPoint = pos;
-            prevTime = Time.time;
+            prevTime = clock;
             hasPrevPoint = true;
             return;
         }
@@ -193,30 +205,35 @@ public class StirDetector : MonoBehaviour
         float stepLength = step.magnitude;
         if (stepLength < minStepDistance) return;
 
-        float dt = Mathf.Max(Time.time - prevTime, 0.0001f);
+        float dt = Mathf.Max(clock - prevTime, 0.0001f);
         float tipSpeed = stepLength / dt;
+        float stepStart = prevTime;
         prevPoint = pos;
-        prevTime = Time.time;
+        prevTime = clock;
 
         if (tipSpeed < minimumTipSpeed)
         {
             hasPrevStep = false; // paused: the next step starts a fresh stroke
             return;
         }
-        lastMoveTime = Time.time;
+        lastMoveTime = clock;
 
         if (!hasPrevStep)
         {
             prevStep = step;
+            prevStepStart = stepStart;
             hasPrevStep = true;
             return;
         }
 
         float turn = Vector3.SignedAngle(prevStep, step, Axis);
+        float turnStart = prevStepStart; // the motion this turn belongs to began with the previous step
         prevStep = step;
+        prevStepStart = stepStart;
 
         if (Mathf.Abs(turn) >= reversalAngle)
         {
+            if (IsStirring) return; // one odd step mid-stir: ignore it rather than dropping the stir
             // back-and-forth: whatever circling came before doesn't count
             ClearWindow();
             if (showDebugLogs) Debug.Log("StirDetector: reversal, circling reset.", this);
@@ -224,7 +241,8 @@ public class StirDetector : MonoBehaviour
         }
         if (Mathf.Abs(turn) < 0.5f) return; // straight
 
-        turns.Enqueue(new Turn { time = Time.time, degrees = turn });
+        if (turns.Count == 0) circlingSince = turnStart;
+        turns.Enqueue(new Turn { time = clock, degrees = turn });
         windowDegrees += turn;
         windowAbsDegrees += Mathf.Abs(turn);
 
@@ -233,7 +251,7 @@ public class StirDetector : MonoBehaviour
 
     void PruneWindow()
     {
-        float cutoff = Time.time - stirWindow;
+        float cutoff = clock - stirWindow;
         while (turns.Count > 0 && turns.Peek().time < cutoff)
         {
             float d = turns.Dequeue().degrees;
@@ -246,7 +264,7 @@ public class StirDetector : MonoBehaviour
     // signed sum of the turns made in the last `seconds`
     float RecentDegrees(float seconds)
     {
-        float cutoff = Time.time - seconds, sum = 0f;
+        float cutoff = clock - seconds, sum = 0f;
         foreach (Turn t in turns)
             if (t.time >= cutoff) sum += t.degrees;
         return sum;
@@ -297,8 +315,8 @@ public class StirDetector : MonoBehaviour
 
     void Rumble()
     {
-        if (Time.time < nextRumbleTime) return;
-        nextRumbleTime = Time.time + rumbleInterval;
+        if (clock < nextRumbleTime) return;
+        nextRumbleTime = clock + rumbleInterval;
 
         // everything scales with stirring speed: slow stirring is barely felt, fast stirring hums
         float energy = Energy;

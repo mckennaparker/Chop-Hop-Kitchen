@@ -23,6 +23,9 @@ public class Blade : MonoBehaviour
 
     XRGrabInteractable grab;
     Vector3 prevA, prevB;
+
+    public Transform EdgeBase => edgeBase;
+    public Transform EdgeTip => edgeTip;
     bool hasPrev;
 
     void Awake() => grab = GetComponentInParent<XRGrabInteractable>();

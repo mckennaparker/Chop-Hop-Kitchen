@@ -2,23 +2,24 @@
   "bpm": 160.4,
   "recipes": [
     { "name": "Cheese Pizza", "steps": [
-      { "action": "chop", "beat": 0 }, 
-      { "action": "chop", "beat": 1 }, 
+      { "action": "chop", "beat": 0 },
+      { "action": "chop", "beat": 1 },
       { "action": "chop", "beat": 2 },
-      { "action": "chop", "beat": 4 }, 
-      { "action": "chop", "beat": 5 }, 
-      { "action": "chop", "beat": 6 }
+      { "action": "chop", "beat": 4 },
+      { "action": "chop", "beat": 5 },
+      { "action": "chopswipe", "beat": 6, "direction": "right" }
       ] },
     { "name": "Pepperoni Pizza", "steps": [
-      { "action": "stir", "beat": 0, "length": 3 },
+      { "action": "chop", "beat": 0 },
+      { "action": "chop", "beat": 2 },
       { "action": "chop", "beat": 4 },
-      { "action": "chop", "beat": 5 }, 
-      { "action": "chop", "beat": 6 }
+      { "action": "chopswipe", "beat": 5, "direction": "right" }
       ] },
     { "name": "Margherita Pizza", "steps": [
-      { "action": "chop", "beat": 0 }, 
-      { "action": "chop", "beat": 1 }, 
-      { "action": "stir", "beat": 3, "length": 3 }
+      { "action": "chop", "beat": 0 },
+      { "action": "chop", "beat": 1 },
+      { "action": "chopswipe", "beat": 2, "direction": "left" },
+      { "action": "stir", "beat": 3, "length": 2 }
       ] }
   ],
   "orders": [

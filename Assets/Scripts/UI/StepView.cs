@@ -28,12 +28,19 @@ public class StepView : MonoBehaviour
         Rect.pivot = new Vector2(0.5f, 0.5f);
 
         if (badge) badge.color = style.color;
-        if (icon) { icon.sprite = style.icon; icon.enabled = style.icon != null; }
+        if (icon)
+        {
+            icon.sprite = style.icon;
+            icon.enabled = style.icon != null;
+            icon.rectTransform.localScale = ActionStyles.IconScale(note); // swipe arrows point the way to swipe
+        }
         if (label) label.text = style.label;
         if (stationHint)
         {
-            stationHint.text = style.station;
-            stationHint.gameObject.SetActive(showStation && !string.IsNullOrEmpty(style.station));
+            // swipes always say where the food goes; other steps name the station when it changes
+            string hint = note.IsSwipe ? style.Hint(note.direction) : showStation ? style.station : "";
+            stationHint.text = hint;
+            stationHint.gameObject.SetActive(!string.IsNullOrEmpty(hint));
         }
 
         if (hitMark) hitMark.SetActive(false);

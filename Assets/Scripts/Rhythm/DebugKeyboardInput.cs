@@ -1,7 +1,8 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-// Test charts without a headset: Space / J = chop, hold K = stir, L = plate.
+// Test charts without a headset: Space / J = chop, hold K = stir, L = plate,
+// Left / Right arrow = chop swipe that way.
 // Also logs every judgement to the console. Remove from the scene for real play.
 public class DebugKeyboardInput : MonoBehaviour
 {
@@ -34,18 +35,22 @@ public class DebugKeyboardInput : MonoBehaviour
         if (kb.spaceKey.wasPressedThisFrame || kb.jKey.wasPressedThisFrame) Press(ActionType.Chop);
         if (kb.kKey.isPressed) conductor.HoldAction(ActionType.Stir); // stir is a hold note: keep K down for its length
         if (kb.lKey.wasPressedThisFrame) Press(ActionType.Plate);
+
+        if (kb.leftArrowKey.wasPressedThisFrame) Press(ActionType.ChopSwipe, SwipeDirection.Left);
+        if (kb.rightArrowKey.wasPressedThisFrame) Press(ActionType.ChopSwipe, SwipeDirection.Right);
     }
 
-    void Press(ActionType type)
+    void Press(ActionType type, SwipeDirection direction = SwipeDirection.None)
     {
-        if (!conductor.RegisterAction(type) && logJudgements)
-            Debug.Log($"[{conductor.SongTime:F3}s] {type} pressed, no {type} note in window");
+        string what = direction == SwipeDirection.None ? type.ToString() : $"{type} {direction}";
+        if (!conductor.RegisterAction(type, direction) && logJudgements)
+            Debug.Log($"[{conductor.SongTime:F3}s] {what} pressed, no {what} note in window");
     }
 
     void LogHit(Note note, double delta)
     {
         if (logJudgements)
-            Debug.Log($"[{conductor.SongTime:F3}s] HIT  {note.type} beat {note.beat} ({delta * 1000:+0;-0;0} ms)");
+            Debug.Log($"[{conductor.SongTime:F3}s] HIT  {Describe(note)} beat {note.beat} ({delta * 1000:+0;-0;0} ms)");
     }
 
     void LogHoldStart(Note note)
@@ -57,8 +62,10 @@ public class DebugKeyboardInput : MonoBehaviour
     void LogMiss(Note note)
     {
         if (logJudgements)
-            Debug.Log($"[{conductor.SongTime:F3}s] MISS {note.type} beat {note.beat}");
+            Debug.Log($"[{conductor.SongTime:F3}s] MISS {Describe(note)} beat {note.beat}");
     }
+
+    static string Describe(Note note) => note.IsSwipe ? $"{note.type} {note.direction}" : note.type.ToString();
 
     void LogTicket(Ticket t)
     {

@@ -36,6 +36,7 @@ public static class ChartLoader
 
         double spb = 60.0 / chart.bpm;
         var song = new Song { bpm = chart.bpm };
+        var warnedRecipes = new HashSet<string>(); // recipes already warned about (once each, not per order)
 
         // one ticket per order; its notes are the recipe's steps offset by the order's beat
         foreach (Order order in chart.orders)
@@ -72,12 +73,27 @@ public static class ChartLoader
                     Debug.LogWarning($"{file.name}: '{step.action}' in recipe '{recipe.name}' isn't a hold action, ignoring its length");
                 }
 
+                SwipeDirection direction = SwipeDirection.None;
+                if (type.IsSwipe())
+                {
+                    if (!TryParseDirection(step.direction, out direction))
+                    {
+                        Debug.LogError($"{file.name}: '{step.action}' at beat {step.beat} in recipe '{recipe.name}' needs \"direction\": \"left\" or \"right\", skipping step");
+                        continue;
+                    }
+                }
+                else if (!string.IsNullOrEmpty(step.direction))
+                {
+                    Debug.LogWarning($"{file.name}: '{step.action}' in recipe '{recipe.name}' isn't a swipe action, ignoring its direction");
+                }
+
                 double endBeat = beat + length;
                 ticket.notes.Add(new Note
                 {
                     type = type,
                     beat = beat, time = beat * spb,
                     endBeat = endBeat, endTime = endBeat * spb,
+                    direction = direction,
                     ticket = ticket,
                 });
             }
@@ -92,6 +108,10 @@ public static class ChartLoader
             ticket.startTime = ticket.notes[0].time;
             ticket.endTime = 0;
             foreach (Note n in ticket.notes) ticket.endTime = Math.Max(ticket.endTime, n.endTime); // a hold can outlast later taps
+
+            ticket.FindFinish();
+            if (ticket.serve == ServeKind.None && warnedRecipes.Add(recipe.name))
+                Debug.LogWarning($"{file.name}: recipe '{recipe.name}' should end with a stir (pot recipe) or a chop swipe to the right (plated recipe); its orders won't be served");
 
             song.tickets.Add(ticket);
             song.notes.AddRange(ticket.notes);
@@ -114,4 +134,15 @@ public static class ChartLoader
     }
 
     static int ByTime(Note a, Note b) => a.time.CompareTo(b.time);
+
+    static bool TryParseDirection(string text, out SwipeDirection direction)
+    {
+        direction = SwipeDirection.None;
+        switch (text?.Trim().ToLowerInvariant())
+        {
+            case "left": direction = SwipeDirection.Left; return true;
+            case "right": direction = SwipeDirection.Right; return true;
+            default: return false;
+        }
+    }
 }
