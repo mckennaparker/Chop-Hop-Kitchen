@@ -5061,8 +5061,8 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: b81c5fd6cb4c98d43b0459838575d54c, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Conductor
-  chartFile: {fileID: 4900000, guid: f90ba120da7eb694cb1b2d0757f1bf97, type: 3}
-  music: {fileID: 8300000, guid: 2aaa6f70c360f7a4288d7523dff6a9bd, type: 3}
+  chartFile: {fileID: 4900000, guid: b2bc47b213ef4504882b65978eeeb63d, type: 3}
+  music: {fileID: 8300000, guid: f04dda2137ddd60429196843a165763b, type: 3}
   leadIn: 5
   startBeat: 0
   actionSounds:

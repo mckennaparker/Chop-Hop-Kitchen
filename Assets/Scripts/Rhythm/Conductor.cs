@@ -33,6 +33,16 @@ public class Conductor : MonoBehaviour
     [SerializeField] double tolerance = 0.1;      // seconds allowed on either side of a note's time
     [SerializeField] double perfectWindow = 0.035; // hits this close to the beat count as Perfect
 
+    [Header("Hold notes (stir)")]
+    [Tooltip("Seconds either side of a hold note's start in which the player must begin the action. Already doing it beforehand counts as on time.")]
+    [SerializeField] double holdStartWindow = 0.3;
+    [Tooltip("Holds started this close to the beat count as Perfect.")]
+    [SerializeField] double holdPerfectWindow = 0.12;
+    [Tooltip("How long the action may drop out mid-hold before the hold breaks (a miss).")]
+    [SerializeField] double holdBreakGrace = 0.3;
+    [Tooltip("The hold is completed this many seconds before its end, so letting go right on the end beat still counts.")]
+    [SerializeField] double holdEndLeeway = 0.08;
+
     [Header("Tickets")]
     [SerializeField] double queueLeadBeats = 8;  // how early a ticket appears on the rail
     [SerializeField] double activeLeadBeats = 2; // how early it expands into a lane
@@ -49,6 +59,7 @@ public class Conductor : MonoBehaviour
     public event Action SongStarted;           // fired by PlaySong, after progress is reset
     public event Action<Note, double> NoteHit; // note, delta in seconds (+ = late)
     public event Action<Note> NoteMissed;
+    public event Action<Note> HoldStarted;     // a hold note was begun in time; NoteHit/NoteMissed follow when it ends
     public event Action<Ticket> TicketQueued, TicketActivated, TicketFinished;
 
     AudioSource source;
@@ -58,6 +69,11 @@ public class Conductor : MonoBehaviour
     int nextTicketToQueue;     // index of next ticket to put on the rail
     int nextTicketToActivate;  // index of next ticket to expand
     int nextTicketToFinish;    // index of next ticket waiting to be marked Done
+
+    // held-action input, reported every frame by whatever performs it (StirDetector, debug keys)
+    static readonly int ActionCount = Enum.GetValues(typeof(ActionType)).Length;
+    readonly int[] holdReportFrame = new int[ActionCount];
+    readonly double[] holdReportTime = new double[ActionCount];
 
     // audio is always scheduled at least this far ahead so PlayScheduled can hit dspStart exactly,
     // even when leadIn is 0
@@ -91,6 +107,7 @@ public class Conductor : MonoBehaviour
         SongTime = Now;
         UpdateVisualTime();
         UpdateTickets();
+        UpdateHolds();
         ExpireMissedNotes();
         FinishTickets();
     }
@@ -126,6 +143,11 @@ public class Conductor : MonoBehaviour
     {
         Song.ResetProgress();
         firstPending = nextTicketToQueue = nextTicketToActivate = nextTicketToFinish = 0;
+        for (int i = 0; i < ActionCount; i++)
+        {
+            holdReportFrame[i] = int.MinValue;
+            holdReportTime[i] = double.NegativeInfinity;
+        }
 
         double startTime = Math.Max(0.0, startBeat) * Song.SecondsPerBeat;
         SkipTicketsBefore(startTime);
@@ -180,9 +202,9 @@ public class Conductor : MonoBehaviour
             double delta = now - note.time;
 
             if (delta < -tolerance) break; // this and all later notes are too far ahead
-            if (note.judged || note.type != type || delta > tolerance) continue;
+            if (note.judged || note.IsHold || note.type != type || delta > tolerance) continue; // holds are judged by UpdateHolds
 
-            Judge(note, true, delta);
+            Judge(note, true, delta, perfectWindow);
             return true;
         }
 
@@ -199,28 +221,106 @@ public class Conductor : MonoBehaviour
         }
     }
 
-    // marks notes whose window has passed without a hit as missed
-    void ExpireMissedNotes()
+    // ---------- Hold notes ----------
+
+    // Call every frame the player is performing a held action (e.g. while the ladle is stirring).
+    // Not calling it is "let go": the hold breaks once holdBreakGrace has passed.
+    public void HoldAction(ActionType type)
     {
-        while (firstPending < Song.notes.Count)
+        int i = (int)type;
+        holdReportFrame[i] = Time.frameCount;
+        holdReportTime[i] = Now;
+    }
+
+    // true while the action is being performed: reported within the last frame or so
+    // (time-based, so an uneven frame or a reporter that runs before this script doesn't drop it)
+    public bool IsHoldingAction(ActionType type) =>
+        holdReportFrame[(int)type] >= Time.frameCount - 1 || SongTime - holdReportTime[(int)type] <= HoldReportTimeout;
+
+    const double HoldReportTimeout = 0.1;
+
+    // performing it, or let go less than holdBreakGrace ago
+    bool IsHoldAlive(ActionType type) => IsHoldingAction(type) || SongTime - holdReportTime[(int)type] <= holdBreakGrace;
+
+    // 0..1 through the hold note's length (by song time), for visuals
+    public float HoldProgress(Note note)
+    {
+        if (note == null || !note.IsHold) return 0f;
+        return Mathf.Clamp01((float)((SongTime - note.time) / note.Duration));
+    }
+
+    // starts, completes or breaks hold notes. A hold must be begun within holdStartWindow of its start
+    // and kept up (with holdBreakGrace for brief dropouts) until its end.
+    void UpdateHolds()
+    {
+        for (int i = firstPending; i < Song.notes.Count; i++)
         {
-            Note note = Song.notes[firstPending];
-            if (!note.judged)
+            Note note = Song.notes[i];
+            if (note.time - holdStartWindow > SongTime) break; // this and all later notes haven't opened yet
+            if (note.judged || !note.IsHold) continue;
+
+            switch (note.holdState)
             {
-                if (SongTime - note.time <= tolerance) return; // still hittable
-                Judge(note, false, 0.0);
+                case HoldState.Waiting:
+                    if (IsHoldingAction(note.type) && !IsAnotherHoldRunning(note))
+                    {
+                        note.holdState = HoldState.Holding;
+                        note.delta = Math.Max(0.0, SongTime - note.time); // already doing it early = on the beat
+                        PlayActionSound(note.type);
+                        HoldStarted?.Invoke(note);
+                    }
+                    else if (SongTime - note.time > holdStartWindow)
+                    {
+                        Judge(note, false, 0.0, holdPerfectWindow); // never started
+                    }
+                    break;
+
+                case HoldState.Holding:
+                    if (SongTime >= note.endTime - holdEndLeeway)
+                        Judge(note, true, note.delta, holdPerfectWindow);
+                    else if (!IsHoldAlive(note.type))
+                        Judge(note, false, note.delta, holdPerfectWindow); // let go too early
+                    break;
             }
-            firstPending++;
         }
     }
 
+    // one stir can't count for two overlapping hold notes of the same action
+    bool IsAnotherHoldRunning(Note note)
+    {
+        for (int i = firstPending; i < Song.notes.Count; i++)
+        {
+            Note other = Song.notes[i];
+            if (other.time > note.time) break;
+            if (other != note && other.type == note.type && !other.judged && other.holdState == HoldState.Holding)
+                return true;
+        }
+        return false;
+    }
+
+    // marks tap notes whose window has passed without a hit as missed (holds are handled by UpdateHolds)
+    void ExpireMissedNotes()
+    {
+        for (int i = firstPending; i < Song.notes.Count; i++)
+        {
+            Note note = Song.notes[i];
+            if (note.judged || note.IsHold) continue;
+            if (SongTime - note.time <= tolerance) break; // still hittable, and so is everything after it
+            Judge(note, false, 0.0, perfectWindow);
+        }
+
+        while (firstPending < Song.notes.Count && Song.notes[firstPending].judged)
+            firstPending++;
+    }
+
     // records a hit/miss on the note and its ticket, and fires the matching events
-    void Judge(Note note, bool hit, double delta)
+    void Judge(Note note, bool hit, double delta, double perfect)
     {
         note.judged = true;
         note.delta = delta;
+        if (note.IsHold) note.holdState = HoldState.Done;
         note.result = !hit ? Judgement.Miss
-                    : Math.Abs(delta) <= perfectWindow ? Judgement.Perfect
+                    : Math.Abs(delta) <= perfect ? Judgement.Perfect
                     : Judgement.Good;
 
         Ticket t = note.ticket;
@@ -285,6 +385,10 @@ public class Conductor : MonoBehaviour
     {
         tolerance = Math.Max(0.0, tolerance);
         perfectWindow = Math.Clamp(perfectWindow, 0.0, tolerance);
+        holdStartWindow = Math.Max(0.0, holdStartWindow);
+        holdPerfectWindow = Math.Clamp(holdPerfectWindow, 0.0, holdStartWindow);
+        holdBreakGrace = Math.Max(0.0, holdBreakGrace);
+        holdEndLeeway = Math.Max(0.0, holdEndLeeway);
         leadIn = Math.Max(0.0, leadIn);
         startBeat = Math.Max(0.0, startBeat);
         activeLeadBeats = Math.Max(0.0, activeLeadBeats);

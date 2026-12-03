@@ -1,7 +1,7 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-// Test charts without a headset: Space / J = chop, K = stir, L = plate.
+// Test charts without a headset: Space / J = chop, hold K = stir, L = plate.
 // Also logs every judgement to the console. Remove from the scene for real play.
 public class DebugKeyboardInput : MonoBehaviour
 {
@@ -13,6 +13,7 @@ public class DebugKeyboardInput : MonoBehaviour
         if (conductor == null) return;
         conductor.NoteHit += LogHit;
         conductor.NoteMissed += LogMiss;
+        conductor.HoldStarted += LogHoldStart;
         conductor.TicketFinished += LogTicket;
     }
 
@@ -21,6 +22,7 @@ public class DebugKeyboardInput : MonoBehaviour
         if (conductor == null) return;
         conductor.NoteHit -= LogHit;
         conductor.NoteMissed -= LogMiss;
+        conductor.HoldStarted -= LogHoldStart;
         conductor.TicketFinished -= LogTicket;
     }
 
@@ -30,7 +32,7 @@ public class DebugKeyboardInput : MonoBehaviour
         if (kb == null || conductor == null) return;
 
         if (kb.spaceKey.wasPressedThisFrame || kb.jKey.wasPressedThisFrame) Press(ActionType.Chop);
-        if (kb.kKey.wasPressedThisFrame) Press(ActionType.Stir);
+        if (kb.kKey.isPressed) conductor.HoldAction(ActionType.Stir); // stir is a hold note: keep K down for its length
         if (kb.lKey.wasPressedThisFrame) Press(ActionType.Plate);
     }
 
@@ -44,6 +46,12 @@ public class DebugKeyboardInput : MonoBehaviour
     {
         if (logJudgements)
             Debug.Log($"[{conductor.SongTime:F3}s] HIT  {note.type} beat {note.beat} ({delta * 1000:+0;-0;0} ms)");
+    }
+
+    void LogHoldStart(Note note)
+    {
+        if (logJudgements)
+            Debug.Log($"[{conductor.SongTime:F3}s] HOLD {note.type} beat {note.beat}-{note.endBeat} started");
     }
 
     void LogMiss(Note note)

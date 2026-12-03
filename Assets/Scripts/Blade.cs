@@ -12,6 +12,15 @@ public class Blade : MonoBehaviour
     [Tooltip("Cut completes when the edge is within this distance (meters) of the far surface")]
     [SerializeField] float completionMargin = 0.01f;
 
+    [Header("Haptics")]
+    [SerializeField] bool haptics = true;
+    [Tooltip("Light tick when the edge starts cutting into something.")]
+    [SerializeField, Range(0f, 1f)] float cutStartAmplitude = 0.15f;
+    [SerializeField, Min(0f)] float cutStartDuration = 0.03f;
+    [Tooltip("Solid thunk when a chop completes.")]
+    [SerializeField, Range(0f, 1f)] float chopAmplitude = 0.7f;
+    [SerializeField, Min(0f)] float chopDuration = 0.08f;
+
     XRGrabInteractable grab;
     Vector3 prevA, prevB;
     bool hasPrev;
@@ -92,6 +101,7 @@ public class Blade : MonoBehaviour
 
             c.bladeSweep = dir;
             c.bladeActive = true;
+            Pulse(cutStartAmplitude, cutStartDuration);
             // fall through and evaluate this same step
         }
 
@@ -122,7 +132,13 @@ public class Blade : MonoBehaviour
     {
         Vector3 normal = Vector3.Cross(edgeDir, c.bladeSweep).normalized;
         c.Cut(edgePoint, normal);     // Cut() clears the blade state itself
+        Pulse(chopAmplitude, chopDuration);
         if (conductor != null) conductor.RegisterAction(ActionType.Chop);
+    }
+
+    void Pulse(float amplitude, float duration)
+    {
+        if (haptics && grab != null && grab.isSelected) GrabHaptics.Send(grab, amplitude, duration);
     }
 
     static void CancelCut(Cuttable c)

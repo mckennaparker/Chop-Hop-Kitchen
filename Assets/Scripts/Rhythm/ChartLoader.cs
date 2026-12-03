@@ -5,6 +5,9 @@ using UnityEngine;
 // Converts a JSON chart (recipes + orders) into the runtime Song used by the Conductor.
 public static class ChartLoader
 {
+    // length given to a hold action (stir) whose step leaves "length" out
+    public const double DefaultHoldBeats = 2;
+
     // returns null if the chart can't be used at all
     public static Song Load(TextAsset file)
     {
@@ -54,7 +57,29 @@ public static class ChartLoader
                 }
 
                 double beat = order.beat + step.beat;
-                ticket.notes.Add(new Note { type = type, beat = beat, time = beat * spb, ticket = ticket });
+                double length = 0;
+                if (type.IsHold())
+                {
+                    length = step.length;
+                    if (length <= 0)
+                    {
+                        Debug.LogWarning($"{file.name}: '{step.action}' at beat {step.beat} in recipe '{recipe.name}' has no length, using {DefaultHoldBeats} beats");
+                        length = DefaultHoldBeats;
+                    }
+                }
+                else if (step.length > 0)
+                {
+                    Debug.LogWarning($"{file.name}: '{step.action}' in recipe '{recipe.name}' isn't a hold action, ignoring its length");
+                }
+
+                double endBeat = beat + length;
+                ticket.notes.Add(new Note
+                {
+                    type = type,
+                    beat = beat, time = beat * spb,
+                    endBeat = endBeat, endTime = endBeat * spb,
+                    ticket = ticket,
+                });
             }
 
             if (ticket.notes.Count == 0)
@@ -65,7 +90,8 @@ public static class ChartLoader
 
             ticket.notes.Sort(ByTime);
             ticket.startTime = ticket.notes[0].time;
-            ticket.endTime = ticket.notes[^1].time;
+            ticket.endTime = 0;
+            foreach (Note n in ticket.notes) ticket.endTime = Math.Max(ticket.endTime, n.endTime); // a hold can outlast later taps
 
             song.tickets.Add(ticket);
             song.notes.AddRange(ticket.notes);

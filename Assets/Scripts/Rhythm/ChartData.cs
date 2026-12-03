@@ -26,6 +26,7 @@ public class Step
 {
     public string action; // parsed into ActionType at load
     public double beat;   // relative to the start of the order
+    public double length; // beats; hold actions (stir) only. 0 = use the loader's default hold length
 }
 
 // a recipe placed in time within a song

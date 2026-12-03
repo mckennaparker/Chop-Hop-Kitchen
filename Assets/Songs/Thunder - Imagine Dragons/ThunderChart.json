@@ -4,7 +4,7 @@
     { "name": "Burger", "steps": [
       { "action": "chop", "beat": 0 }, 
       { "action": "chop", "beat": 2 }, 
-      { "action": "stir", "beat": 3 },
+      { "action": "stir", "beat": 3, "length": 1 },
       { "action": "chop", "beat": 4.5 },
       { "action": "plate", "beat": 5 }
       ] }
