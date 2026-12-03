@@ -2447,7 +2447,7 @@ MonoBehaviour:
     highlightWidth: 0.01
     lineGap: 0.003
     minCutSpacing: 0.035
-    minSlice: 0.025
+    minSlice: 0.018
     pieceLayer: Fragment
     pieceMass: 0.2
     separationSpeed: 0.12

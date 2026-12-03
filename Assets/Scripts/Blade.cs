@@ -19,13 +19,11 @@ public class Blade : MonoBehaviour
     [SerializeField] float completionMargin = 0.01f;
 
     [Header("Slicing ingredients")]
-    [Tooltip("A chop this close (meters) to a guide line snaps to it; elsewhere it cuts where the knife came down.")]
-    [SerializeField, Min(0.001f)] float lineLeniency = 0.015f;
     [Tooltip("The chop completes when the edge is this deep (0 = the ingredient's middle, 1 = its top, -1 = its bottom).")]
     [SerializeField, Range(-1f, 1f)] float chopDepth = 0.1f;
     [Tooltip("A chop has to come in from above: the edge must first touch the ingredient higher than this (same scale).")]
     [SerializeField, Range(-1f, 1f)] float entryHeight = 0.3f;
-    [Tooltip("The line under the edge lights up while the edge is within this height (meters) above the ingredient.")]
+    [Tooltip("While the edge is within this height (meters) above an ingredient, the guide line nearest to it lights up: the one a cut there uses up.")]
     [SerializeField, Min(0f)] float highlightHeight = 0.2f;
 
     [Header("Haptics")]
@@ -157,8 +155,6 @@ public class Blade : MonoBehaviour
     {
         public bool inside;           // the edge is within the ingredient here
         public float depth;           // edge height relative to the ingredient's axis, in radii (1 = top)
-        public SliceableIngredient.Line line; // nearest guide line within leniency (null = none): the cut snaps to it
-        public float lineDistance;
         public SliceableIngredient ingredient;
         public SlicePiece piece;      // where the edge is
         public float x;               // ...and where along the piece's axis (local)
@@ -176,7 +172,7 @@ public class Blade : MonoBehaviour
             return;
         }
 
-        // highlight the line the edge is lined up with
+        // light up the guide line a cut here would use up
         Contact now = Probe(a, b, true);
 
         for (int i = 1; i <= substeps; i++)
@@ -193,12 +189,12 @@ public class Blade : MonoBehaviour
             {
                 insideIngredient = true;
                 chopArmed = c.depth >= entryHeight; // came in from above (not sliding in from the side)
-                if (chopArmed && c.line != null) Pulse(cutStartAmplitude, cutStartDuration);
+                if (chopArmed) Pulse(cutStartAmplitude, cutStartDuration);
             }
             if (chopArmed && c.depth <= chopDepth)
             {
-                chopArmed = false; // one chop per stroke: it counts wherever it lands; guides only show where to cut
-                bool sliced = c.line != null ? c.ingredient.Cut(c.line) : c.ingredient.CutAt(c.piece, c.x);
+                chopArmed = false; // one chop per stroke, cut exactly where it lands: guides are only a suggestion
+                bool sliced = c.ingredient.CutAt(c.piece, c.x);
                 Pulse(sliced ? chopAmplitude : cutStartAmplitude, chopDuration);
                 if (conductor != null) conductor.RegisterAction(ActionType.Chop);
                 break;
@@ -206,22 +202,27 @@ public class Blade : MonoBehaviour
         }
     }
 
-    // where the edge segment a-b is relative to the ingredients' pieces
+    // where the edge segment a-b is relative to the ingredients' pieces: the deepest piece it's in. With
+    // `highlight`, also lights up the guide line nearest to where the edge is over an ingredient.
     Contact Probe(Vector3 a, Vector3 b, bool highlight)
     {
         Contact best = default;
         best.depth = float.MaxValue;
-        SliceableIngredient.Line lit = null;
         SliceableIngredient litOwner = null;
-        float litDistance = float.MaxValue;
+        Vector3 litAt = default;
+        float litHeight = float.MaxValue;
         Vector3 up = Vector3.up;
 
-        foreach (SliceableIngredient ing in SliceableIngredient.All)
+        var all = SliceableIngredient.All;
+        for (int k = 0; k < all.Count; k++)
         {
+            SliceableIngredient ing = all[k];
             if (ing.Taken) continue;
             IngredientType type = ing.Type;
-            foreach (SlicePiece piece in ing.Pieces)
+            var pieces = ing.Pieces;
+            for (int j = 0; j < pieces.Count; j++)
             {
+                SlicePiece piece = pieces[j];
                 if (piece == null) continue;
                 Transform t = piece.transform;
                 float scale = t.lossyScale.x;
@@ -236,34 +237,18 @@ public class Blade : MonoBehaviour
                 float lateral = (v - up * h).magnitude;
                 bool over = lateral <= r * 1.2f;
 
-                // nearest of this piece's lines
-                SliceableIngredient.Line line = null;
-                float lineDistance = float.MaxValue;
-                foreach (var l in ing.Lines)
+                if (highlight && over && h <= r + highlightHeight && h >= -r && h < litHeight)
                 {
-                    if (l.piece != piece) continue;
-                    float d = Mathf.Abs(l.x - x) * scale;
-                    if (d < lineDistance) { lineDistance = d; line = l; }
-                }
-                if (lineDistance > lineLeniency) line = null;
-
-                if (highlight && line != null && over && h <= r + highlightHeight && h >= -r && lineDistance < litDistance)
-                {
-                    lit = line; litOwner = ing; litDistance = lineDistance;
+                    litOwner = ing; litAt = onAxis; litHeight = h;
                 }
 
                 bool inside = over && h <= r * 1.05f && h >= -r * 1.6f;
                 if (!inside) continue;
                 float depth = h / r;
-                // prefer a contact with a line, then the deepest
-                bool better = !best.inside || (line != null && best.line == null)
-                           || ((line != null) == (best.line != null) && depth < best.depth);
-                if (better)
+                if (!best.inside || depth < best.depth)
                 {
                     best.inside = true;
                     best.depth = depth;
-                    best.line = line;
-                    best.lineDistance = lineDistance;
                     best.ingredient = ing;
                     best.piece = piece;
                     best.x = x;
@@ -272,7 +257,8 @@ public class Blade : MonoBehaviour
         }
 
         if (highlight)
-            foreach (SliceableIngredient ing in SliceableIngredient.All) ing.Highlight(ing == litOwner ? lit : null);
+            for (int k = 0; k < all.Count; k++)
+                all[k].Highlight(all[k] == litOwner ? all[k].NearestLine(litAt) : null);
         return best;
     }
 

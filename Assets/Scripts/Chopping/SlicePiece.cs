@@ -20,7 +20,7 @@ public class SlicePiece : MonoBehaviour
 
     MeshFilter filter;
     MeshRenderer meshRenderer;
-    MeshCollider meshCollider;
+    BoxCollider box; // a box around the piece: nothing to cook on every cut, unlike a convex mesh collider
     MaterialPropertyBlock block;
     bool ownsMesh;
 
@@ -43,15 +43,15 @@ public class SlicePiece : MonoBehaviour
         Body.interpolation = RigidbodyInterpolation.Interpolate;
         Body.isKinematic = true;
 
-        meshCollider = gameObject.AddComponent<MeshCollider>();
-        meshCollider.convex = true;
-        if (settings.pieceMaterial != null) meshCollider.sharedMaterial = settings.pieceMaterial;
+        box = gameObject.AddComponent<BoxCollider>();
+        if (settings.pieceMaterial != null) box.sharedMaterial = settings.pieceMaterial;
 
         block = new MaterialPropertyBlock();
         Reshape(mesh, owns, x0, x1, cutLow, cutHigh, settings);
     }
 
     SliceableIngredient.Settings settings;
+    Material[] oneMaterial, twoMaterials;
 
     internal void Reshape(Mesh mesh, bool owns, float x0, float x1, bool cutLow, bool cutHigh) =>
         Reshape(mesh, owns, x0, x1, cutLow, cutHigh, settings);
@@ -64,9 +64,9 @@ public class SlicePiece : MonoBehaviour
         filter.sharedMesh = mesh;
         X0 = x0; X1 = x1; CutLow = cutLow; CutHigh = cutHigh;
 
-        // outside + cut faces (EzySlice puts the cut faces in submesh 1)
-        var materials = new Material[Mathf.Max(1, mesh.subMeshCount)];
-        for (int i = 0; i < materials.Length; i++) materials[i] = i == 0 ? s.skinMaterial : s.fleshMaterial;
+        // outside + cut faces (AxisSlicer puts the cut faces in submesh 1)
+        Material[] materials = mesh.subMeshCount > 1 ? (twoMaterials ??= new[] { s.skinMaterial, s.fleshMaterial })
+                                                     : (oneMaterial ??= new[] { s.skinMaterial });
         meshRenderer.sharedMaterials = materials;
         for (int i = 0; i < materials.Length; i++)
         {
@@ -77,8 +77,9 @@ public class SlicePiece : MonoBehaviour
             meshRenderer.SetPropertyBlock(block, i);
         }
 
-        meshCollider.sharedMesh = null; // rebuild the convex hull for the new shape
-        meshCollider.sharedMesh = mesh;
+        Bounds b = mesh.bounds;
+        box.center = b.center;
+        box.size = b.size;
     }
 
     internal void MakeDynamic(Vector3 velocity)
@@ -103,7 +104,10 @@ public class SlicePiece : MonoBehaviour
             Body.angularVelocity = Vector3.zero;
         }
         Body.isKinematic = true;
-        meshCollider.enabled = false; // it flies along a scripted path; nothing should knock it off
+        // interpolation would keep pulling it back to its last physics pose, so it would lag behind whatever
+        // carries it now (its flight, then the plate in a waiter's hands)
+        Body.interpolation = RigidbodyInterpolation.None;
+        box.enabled = false; // it flies along a scripted path; nothing should knock it off
         transform.SetParent(null, true);
         name = $"{Type.name} piece";
 

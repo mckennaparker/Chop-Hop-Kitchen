@@ -3,9 +3,9 @@ using UnityEngine;
 
 // A whole ingredient on the cutting board (a cucumber, an apple...) that the knife slices up.
 //
-// It can be sliced anywhere (Blade decides where the knife came down): the piece there splits in two with
-// EzySlice. Its evenly spaced guide lines, drawn as rings in the order's color, only show where to cut; a cut
-// close to one snaps to it and uses it up.
+// It can be sliced anywhere (Blade decides where the knife came down): the piece there splits in two exactly
+// there (AxisSlicer). Its evenly spaced guide lines, drawn as rings in the order's color, are only a
+// suggestion: each cut removes the guide line nearest to it.
 // Pieces keep the ingredient's local frame (the axis is local X), so the remaining lines stay put on them even
 // as they move. After its first cut the pieces are physics bodies: they fall apart a little and settle on the
 // board. A chop swipe takes every piece (cut or not) off the board: TakePieces.
@@ -54,8 +54,6 @@ public class SliceableIngredient : MonoBehaviour
         [Min(0f)] public float lineGap = 0.003f;
         [Tooltip("Guide lines are at least this far apart (meters): an ingredient gets only as many cuts as fit.")]
         [Min(0.005f)] public float minCutSpacing = 0.035f;
-        [Tooltip("No cut closer than this to another cut or an end (meters): a chop there still counts, it just doesn't slice.")]
-        [Min(0f)] public float minSlice = 0.025f;
         public string pieceLayer = "Fragment";
         [Min(0.01f)] public float pieceMass = 0.2f;
         [Tooltip("m/s pushing the two sides of a cut apart.")]
@@ -169,62 +167,46 @@ public class SliceableIngredient : MonoBehaviour
 
     // ---------- Slicing ----------
 
-    // slices the ingredient at this guide line (using it up). Returns false if it's not one of its lines.
+    // a piece thinner than this (meters) can't be made: a cut right at a piece's end doesn't slice anything
+    const float MinPieceLength = 0.003f;
+
+    // slices the ingredient at this guide line. Returns false if it's not one of its lines.
     public bool Cut(Line line)
     {
-        if (line == null || !lines.Remove(line)) return false;
-        if (line.ring != null) Destroy(line.ring.gameObject);
-        if (highlighted == line) highlighted = null;
-        if (line.piece != null) CutAt(line.piece, line.x);
-        UpdateLines();
-        return true;
+        if (line == null || !lines.Contains(line) || line.piece == null) return false;
+        return CutAt(line.piece, line.x);
     }
 
-    // slices `piece` (one of this ingredient's) at local position x along the axis. Returns false if that's too
-    // near the piece's ends to make a slice.
+    // slices `piece` (one of this ingredient's) exactly at local position x along its axis, and removes the guide
+    // line nearest to the cut. Returns false if there's nothing to cut there (right at the piece's end).
     public bool CutAt(SlicePiece piece, float x)
     {
         if (piece == null || piece.Owner != this || Taken) return false;
-        if (x - piece.X0 < settings.minSlice || piece.X1 - x < settings.minSlice) return false;
-        var line = new Line { piece = piece, x = x };
+        if (x - piece.X0 < MinPieceLength || piece.X1 - x < MinPieceLength) return false;
+
+        // cut across the axis at x (piece = mesh space), nudged off any ring of vertices so no sliver triangles
+        float cutX = ClearOfVertices(piece.Mesh, x);
+        if (!AxisSlicer.Slice(piece.Mesh, cutX, out Mesh lowMesh, out Mesh highMesh)) return false;
+
         CutCount++;
-
-        // guide lines this close to the new cut can't be cut any more: drop them
-        for (int i = lines.Count - 1; i >= 0; i--)
-        {
-            Line l = lines[i];
-            if (l.piece != piece || Mathf.Abs(l.x - x) >= settings.minSlice) continue;
-            if (l.ring != null) Destroy(l.ring.gameObject);
-            if (highlighted == l) highlighted = null;
-            lines.RemoveAt(i);
-        }
-
-        // cut plane in the piece's (= mesh) space: through x on the axis, facing +X. Nudged off any ring of
-        // vertices: a plane exactly through vertices gets no cut face from EzySlice
-        float cutX = ClearOfVertices(piece.Mesh, line.x);
-        var plane = new EzySlice.Plane(new Vector3(cutX, 0f, 0f), Vector3.right);
-        EzySlice.SlicedHull hull = EzySlice.Slicer.Slice(piece.Mesh, plane, new EzySlice.TextureRegion(0f, 0f, 1f, 1f), 1);
-        if (hull == null || hull.upperHull == null || hull.lowerHull == null)
-        {
-            CutCount--;
-            return false; // nothing to split
-        }
+        RemoveLine(NearestLine(piece.transform.TransformPoint(new Vector3(x, 0f, 0f))));
 
         bool firstCut = CutCount == 1;
         Physics.SyncTransforms(); // the bodies must match where things are now (e.g. moved this frame) before they go dynamic
 
         // the high side (+X) becomes a new piece; this piece keeps the low side
-        SlicePiece high = NewPiece(hull.upperHull, true, line.x, piece.X1, true, piece.CutHigh);
+        SlicePiece high = NewPiece(highMesh, true, x, piece.X1, true, piece.CutHigh);
         high.transform.SetPositionAndRotation(piece.transform.position, piece.transform.rotation);
         high.transform.localScale = piece.transform.localScale;
-        piece.Reshape(hull.lowerHull, true, piece.X0, line.x, piece.CutLow, true);
+        piece.Reshape(lowMesh, true, piece.X0, x, piece.CutLow, true);
 
         foreach (Line l in lines)
         {
-            if (l.piece != piece || l.x <= line.x) continue;
+            if (l.piece != piece || l.x <= x) continue;
             l.piece = high;
             if (l.ring != null) l.ring.transform.SetParent(high.transform, false);
         }
+        UpdateLines();
 
         // after the first cut the whole ingredient comes alive; then the two sides push apart a little
         if (firstCut) foreach (SlicePiece p in pieces) p.MakeDynamic(Vector3.zero);
@@ -235,18 +217,50 @@ public class SliceableIngredient : MonoBehaviour
         return true;
     }
 
+    // the guide line closest to a world point (null if none are left)
+    public Line NearestLine(Vector3 worldPoint)
+    {
+        Line nearest = null;
+        float best = float.MaxValue;
+        foreach (Line l in lines)
+        {
+            if (l.piece == null) continue;
+            float d = (l.piece.transform.TransformPoint(new Vector3(l.x, 0f, 0f)) - worldPoint).sqrMagnitude;
+            if (d < best) { best = d; nearest = l; }
+        }
+        return nearest;
+    }
+
+    void RemoveLine(Line l)
+    {
+        if (l == null || !lines.Remove(l)) return;
+        if (l.ring != null) Destroy(l.ring.gameObject);
+        if (highlighted == l) highlighted = null;
+    }
+
+    static readonly List<Vector3> scratchVertices = new();
+
     static float ClearOfVertices(Mesh mesh, float x)
     {
-        Vector3[] vertices = mesh.vertices;
+        mesh.GetVertices(scratchVertices); // no allocation, unlike mesh.vertices
         for (int attempt = 0; attempt < 8; attempt++)
         {
             bool clear = true;
-            foreach (Vector3 v in vertices)
-                if (Mathf.Abs(v.x - x) < 0.0004f) { clear = false; break; }
+            for (int i = 0; i < scratchVertices.Count; i++)
+                if (Mathf.Abs(scratchVertices[i].x - x) < 0.0004f) { clear = false; break; }
             if (clear) return x;
             x += 0.0009f;
         }
         return x;
+    }
+
+    // slices a mesh once and throws the result away, so the first real cut doesn't pay for compiling the slicer
+    // and growing its buffers (a noticeable hitch otherwise)
+    public static void Prewarm(Mesh mesh)
+    {
+        if (mesh == null || !AxisSlicer.Slice(mesh, 0.0013f, out Mesh lowMesh, out Mesh highMesh)) return;
+        Destroy(lowMesh);
+        Destroy(highMesh);
     }
 
     // ---------- Leaving the board ----------

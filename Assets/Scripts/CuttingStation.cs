@@ -134,7 +134,11 @@ public class CuttingStation : MonoBehaviour
         }
 
         // build the ingredient meshes now, not mid-song
-        if (Sliced) foreach (IngredientType t in ingredientTypes) if (t != null) _ = t.Mesh;
+        if (Sliced)
+        {
+            foreach (IngredientType t in ingredientTypes) if (t != null) _ = t.Mesh;
+            foreach (IngredientType t in ingredientTypes) if (t != null) { SliceableIngredient.Prewarm(t.Mesh); break; }
+        }
 
         // Pay the Instantiate cost at load time, not mid-song
         for (int i = 0; !Sliced && i < prewarmCount; i++)
