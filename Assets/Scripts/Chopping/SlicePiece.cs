@@ -1,0 +1,125 @@
+using UnityEngine;
+
+// One piece of a SliceableIngredient: the whole thing before it's cut, then each slice. Its mesh keeps the
+// ingredient's local frame (axis = local X), spanning X0..X1 along it; CutLow / CutHigh say whether those ends
+// are flat cut faces. Destroys the sliced mesh it owns when it goes.
+[RequireComponent(typeof(MeshFilter), typeof(MeshRenderer), typeof(Rigidbody))]
+public class SlicePiece : MonoBehaviour
+{
+    public SliceableIngredient Owner { get; private set; }
+    public IngredientType Type { get; private set; }
+    public float X0 { get; private set; }
+    public float X1 { get; private set; }
+    public bool CutLow { get; private set; }
+    public bool CutHigh { get; private set; }
+    public Rigidbody Body { get; private set; }
+    public Mesh Mesh => filter.sharedMesh;
+
+    // middle of the piece (world)
+    public Vector3 Center => transform.TransformPoint(new Vector3((X0 + X1) * 0.5f, 0f, 0f));
+
+    MeshFilter filter;
+    MeshRenderer meshRenderer;
+    MeshCollider meshCollider;
+    MaterialPropertyBlock block;
+    bool ownsMesh;
+
+    static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+    static readonly int ColorId = Shader.PropertyToID("_Color");
+
+    internal void Setup(SliceableIngredient owner, Mesh mesh, bool owns, float x0, float x1, bool cutLow, bool cutHigh,
+                        SliceableIngredient.Settings settings, IngredientType type)
+    {
+        Owner = owner;
+        Type = type;
+        filter = GetComponent<MeshFilter>();
+        meshRenderer = GetComponent<MeshRenderer>();
+        meshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+        Body = GetComponent<Rigidbody>();
+        Body.mass = settings.pieceMass;
+        Body.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
+        Body.linearDamping = 0.6f;
+        Body.angularDamping = 4f; // slices (cones especially) settle instead of rolling away
+        Body.interpolation = RigidbodyInterpolation.Interpolate;
+        Body.isKinematic = true;
+
+        meshCollider = gameObject.AddComponent<MeshCollider>();
+        meshCollider.convex = true;
+        if (settings.pieceMaterial != null) meshCollider.sharedMaterial = settings.pieceMaterial;
+
+        block = new MaterialPropertyBlock();
+        Reshape(mesh, owns, x0, x1, cutLow, cutHigh, settings);
+    }
+
+    SliceableIngredient.Settings settings;
+
+    internal void Reshape(Mesh mesh, bool owns, float x0, float x1, bool cutLow, bool cutHigh) =>
+        Reshape(mesh, owns, x0, x1, cutLow, cutHigh, settings);
+
+    void Reshape(Mesh mesh, bool owns, float x0, float x1, bool cutLow, bool cutHigh, SliceableIngredient.Settings s)
+    {
+        settings = s;
+        if (ownsMesh && filter.sharedMesh != null && filter.sharedMesh != mesh) Destroy(filter.sharedMesh);
+        ownsMesh = owns;
+        filter.sharedMesh = mesh;
+        X0 = x0; X1 = x1; CutLow = cutLow; CutHigh = cutHigh;
+
+        // outside + cut faces (EzySlice puts the cut faces in submesh 1)
+        var materials = new Material[Mathf.Max(1, mesh.subMeshCount)];
+        for (int i = 0; i < materials.Length; i++) materials[i] = i == 0 ? s.skinMaterial : s.fleshMaterial;
+        meshRenderer.sharedMaterials = materials;
+        for (int i = 0; i < materials.Length; i++)
+        {
+            Color c = i == 0 ? Type.skinColor : Type.fleshColor;
+            block.Clear();
+            block.SetColor(BaseColorId, c);
+            block.SetColor(ColorId, c);
+            meshRenderer.SetPropertyBlock(block, i);
+        }
+
+        meshCollider.sharedMesh = null; // rebuild the convex hull for the new shape
+        meshCollider.sharedMesh = mesh;
+    }
+
+    internal void MakeDynamic(Vector3 velocity)
+    {
+        if (Body.isKinematic)
+        {
+            // start from where it is now (it may have been moved or scaled while kinematic), so it doesn't lurch
+            Body.position = transform.position;
+            Body.rotation = transform.rotation;
+            Body.isKinematic = false;
+            Body.WakeUp();
+        }
+        Body.linearVelocity = velocity;
+    }
+
+    // leaves the ingredient for good (flung off the board): a plain kinematic piece the caller moves
+    internal void Release()
+    {
+        if (!Body.isKinematic)
+        {
+            Body.linearVelocity = Vector3.zero;
+            Body.angularVelocity = Vector3.zero;
+        }
+        Body.isKinematic = true;
+        meshCollider.enabled = false; // it flies along a scripted path; nothing should knock it off
+        transform.SetParent(null, true);
+        name = $"{Type.name} piece";
+
+        // shape info for laying it down: flat side down if it has one, otherwise resting on its side
+        if (!TryGetComponent(out CutPiece cut)) cut = gameObject.AddComponent<CutPiece>();
+        float half = (X1 - X0) * 0.5f;
+        if (CutLow)       { cut.localBulge = Vector3.right; cut.localFlatOffset = X0; }  // flat face at X0
+        else if (CutHigh) { cut.localBulge = Vector3.left;  cut.localFlatOffset = -X1; } // flat face at X1
+        else              { cut.localBulge = Vector3.up;    cut.localFlatOffset = -Type.radius; } // whole: lies on its side
+        cut.localRadius = Mathf.Max(half, Type.radius);
+        Owner = null;
+    }
+
+    void OnDestroy()
+    {
+        if (Owner != null) Owner.Forget(this);
+        if (ownsMesh && filter != null && filter.sharedMesh != null) Destroy(filter.sharedMesh);
+    }
+}

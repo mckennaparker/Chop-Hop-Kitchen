@@ -2434,6 +2434,28 @@ MonoBehaviour:
   conductor: {fileID: 2112674680}
   cuttableObject: {fileID: 5989480691651915452, guid: b5f9edb62a3ec4b47affa738cef63aef, type: 3}
   cuttingBoard: {fileID: 1515923802}
+  ingredientTypes:
+  - {fileID: 11400000, guid: 8396e7447691f4341a400e54cd539689, type: 2}
+  - {fileID: 11400000, guid: 5206f8b273362b14ba0c45b124424c9e, type: 2}
+  - {fileID: 11400000, guid: 3d606b3a8591767458456ccb9f70fa4f, type: 2}
+  - {fileID: 11400000, guid: 610a01e8e4dd9094d9ea083d2da7944a, type: 2}
+  slicing:
+    skinMaterial: {fileID: 2100000, guid: f720c1ff88a7a74479c9c02a3b9a34c5, type: 2}
+    fleshMaterial: {fileID: 2100000, guid: 95470db148df85241a7a33abe3d7e3ad, type: 2}
+    lineMaterial: {fileID: 2100000, guid: 03e0c02d8b543544eba364a53ea863c0, type: 2}
+    lineWidth: 0.006
+    highlightWidth: 0.01
+    lineGap: 0.003
+    minCutSpacing: 0.035
+    minSlice: 0.025
+    pieceLayer: Fragment
+    pieceMass: 0.2
+    separationSpeed: 0.12
+    pieceMaterial: {fileID: 13400000, guid: 4ffc8cd7ee1b33d499a5464bbd3b28fd, type: 2}
+  ingredientGap: 0.035
+  rowSpacing: 0.085
+  maxIngredients: 4
+  maxRows: 2
   spawnLeadBeats: 1.5
   previewLeadBeats: 4
   minSpawnLeadSeconds: 0.3
@@ -3038,6 +3060,10 @@ MonoBehaviour:
   conductor: {fileID: 2112674680}
   substeps: 4
   completionMargin: 0.01
+  lineLeniency: 0.015
+  chopDepth: 0.1
+  entryHeight: 0.3
+  highlightHeight: 0.2
   haptics: 1
   cutStartAmplitude: 0.15
   cutStartDuration: 0.03

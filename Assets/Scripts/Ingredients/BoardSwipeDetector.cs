@@ -205,6 +205,8 @@ public class BoardSwipeDetector : MonoBehaviour
         if (far && fast && straight) Swipe(dir > 0f ? SwipeDirection.Right : SwipeDirection.Left);
     }
 
+    readonly List<Vector3> scratchCenters = new();
+
     // did this stroke start at or behind the furthest ingredient on the side it's moving away from (+ leniency)?
     bool StartedAtIngredients(float dir)
     {
@@ -214,6 +216,17 @@ public class BoardSwipeDetector : MonoBehaviour
         {
             if (c == null || !c.gameObject.activeInHierarchy) continue;
             Vector3 p = ToBoard(c.transform.position);
+            Vector2 half = HalfSize;
+            if (Mathf.Abs(p.x) > half.x || Mathf.Abs(p.z) > half.y) continue; // not on this board
+            float back = p.x * dir;
+            if (!any || back < furthest) furthest = back;
+            any = true;
+        }
+        scratchCenters.Clear();
+        foreach (SliceableIngredient ing in SliceableIngredient.All) if (!ing.Taken) ing.GetPieceCenters(scratchCenters);
+        foreach (Vector3 center in scratchCenters)
+        {
+            Vector3 p = ToBoard(center);
             Vector2 half = HalfSize;
             if (Mathf.Abs(p.x) > half.x || Mathf.Abs(p.z) > half.y) continue; // not on this board
             float back = p.x * dir;

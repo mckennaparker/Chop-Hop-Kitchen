@@ -1,4 +1,4 @@
-using TMPro;
+﻿using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -14,6 +14,8 @@ public class StepView : MonoBehaviour
     [SerializeField] GameObject missMark;  // red X, off until missed
     [SerializeField] TMP_Text judgement;   // Perfect / Good / Miss
     [SerializeField] bool showTimingMs;    // adds "+12 ms" to hits; handy while calibrating
+    [Tooltip("Swipes show just their arrow, in the action color, this much bigger than the badge (no circle).")]
+    [SerializeField, Min(0.1f)] float swipeArrowScale = 2f;
 
     public Note Note { get; private set; }
     public RectTransform Rect { get; private set; }
@@ -27,12 +29,20 @@ public class StepView : MonoBehaviour
         Rect.anchorMin = Rect.anchorMax = new Vector2(0.5f, 0f);
         Rect.pivot = new Vector2(0.5f, 0.5f);
 
-        if (badge) badge.color = style.color;
+        // swipes: a big solid arrow pointing the way to swipe, no badge; other steps: an icon on a colored badge
+        bool arrow = note.IsSwipe && style.icon != null;
+        if (badge)
+        {
+            badge.color = style.color;
+            badge.enabled = !arrow;
+        }
         if (icon)
         {
             icon.sprite = style.icon;
             icon.enabled = style.icon != null;
-            icon.rectTransform.localScale = ActionStyles.IconScale(note); // swipe arrows point the way to swipe
+            icon.color = arrow ? style.color : Color.white;
+            icon.preserveAspect = true;
+            icon.rectTransform.localScale = ActionStyles.IconScale(note) * (arrow ? swipeArrowScale : 1f);
         }
         if (label) label.text = style.label;
         if (stationHint)

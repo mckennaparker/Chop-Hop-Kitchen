@@ -1,19 +1,36 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-// Puts the cuttables for each order on the cutting board, timed by the song:
-//   1. a few beats ahead, a marker appears on the board where each cuttable will go (ticket color, pulsing
+// Puts the ingredients for each order on the cutting board, timed by the song:
+//   1. a few beats ahead, a marker appears on the board where each ingredient will go (ticket color, pulsing
 //      on the beat), so the player can see what's coming while finishing the previous order;
-//   2. shortly before the order's first chop, the real cuttables pop in on top of their markers;
-//   3. a chop swipe that hits its note flings the order's cut pieces off the board along an arc: left into
-//      the pot (to be stirred), right onto the plate at the plating station;
+//   2. shortly before the order's first chop, the real ingredients pop in on top of their markers;
+//   3. a chop swipe that hits its note flings everything of the order off the board along an arc (cut or
+//      not): left into the pot (to be stirred), right onto the plate at the plating station;
 //   4. after the order is finished, its leftovers are cleared.
-// One slot per chop note, by its beat within the measure, across the board from right to left.
+//
+// With Ingredient Types set (sliced mode): the order's chops are shared out over a few whole ingredients
+// (a cucumber takes several cuts, an apple one...), one cut line per chop, evenly spaced along each; they lie
+// along the board. Which ingredients is picked from the number of chops for now (later: from the chart).
+// Without (sphere mode, kept for older scenes): one Cuttable sphere per chop note, by its beat in the measure.
 public class CuttingStation : MonoBehaviour
 {
     [SerializeField] Conductor conductor;
     [SerializeField] GameObject cuttableObject;   // must have a Cuttable
     [SerializeField] GameObject cuttingBoard;
+
+    [Header("Sliced ingredients (leave Ingredient Types empty for the old sphere cuttables)")]
+    [Tooltip("Ingredients an order's chops are shared out over.")]
+    [SerializeField] IngredientType[] ingredientTypes;
+    [SerializeField] SliceableIngredient.Settings slicing = new();
+    [Tooltip("Gap between ingredients lying end to end (meters).")]
+    [SerializeField, Min(0f)] float ingredientGap = 0.035f;
+    [Tooltip("Ingredients that don't fit along the board in one row go in rows this far apart (meters).")]
+    [SerializeField, Min(0f)] float rowSpacing = 0.085f;
+    [Tooltip("Most ingredients one order gets.")]
+    [SerializeField, Min(1)] int maxIngredients = 4;
+    [Tooltip("Most rows of ingredients on the board.")]
+    [SerializeField, Min(1)] int maxRows = 2;
 
     [Header("Timing")]
     [Tooltip("Beats before an order's first chop that its cuttables appear.")]
@@ -65,6 +82,13 @@ public class CuttingStation : MonoBehaviour
     readonly Dictionary<Ticket, float> clearAt = new();     // Time.time at which to clear a finished ticket
     readonly List<(Cuttable c, float start)> popping = new();
 
+    struct PlannedIngredient { public IngredientType type; public int cuts; public Vector3 localPosition; }
+    readonly Dictionary<Ticket, List<PlannedIngredient>> plans = new();
+    readonly Dictionary<Ticket, List<SliceableIngredient>> ingredientsByTicket = new();
+    readonly List<(Transform t, float start)> poppingIngredients = new();
+
+    bool Sliced => ingredientTypes != null && ingredientTypes.Length > 0;
+
     // Pools
     readonly Stack<Cuttable> pool = new();
     readonly Stack<Renderer> markerPool = new();
@@ -94,7 +118,7 @@ public class CuttingStation : MonoBehaviour
     {
         block = new MaterialPropertyBlock();
 
-        if (cuttableObject == null || cuttableObject.GetComponent<Cuttable>() == null)
+        if (!Sliced && (cuttableObject == null || cuttableObject.GetComponent<Cuttable>() == null))
             Debug.LogError("CuttingStation: cuttableObject needs a Cuttable component.", this);
         cuttableScale = cuttableObject != null ? cuttableObject.transform.localScale : Vector3.one;
 
@@ -109,8 +133,11 @@ public class CuttingStation : MonoBehaviour
             rightMostStart.y = boardTopY + cuttableScale.y * 0.5f;
         }
 
+        // build the ingredient meshes now, not mid-song
+        if (Sliced) foreach (IngredientType t in ingredientTypes) if (t != null) _ = t.Mesh;
+
         // Pay the Instantiate cost at load time, not mid-song
-        for (int i = 0; i < prewarmCount; i++)
+        for (int i = 0; !Sliced && i < prewarmCount; i++)
         {
             var c = CreateCuttable();
             c.gameObject.SetActive(false);
@@ -125,9 +152,11 @@ public class CuttingStation : MonoBehaviour
     {
         scratchTickets.Clear();
         scratchTickets.AddRange(cuttablesByTicket.Keys);
+        foreach (var t in ingredientsByTicket.Keys) if (!scratchTickets.Contains(t)) scratchTickets.Add(t);
         foreach (var t in markersByTicket.Keys) if (!scratchTickets.Contains(t)) scratchTickets.Add(t);
         foreach (var t in scratchTickets) ClearTicket(t);
         clearAt.Clear();
+        plans.Clear();
 
         // a debug start beat marks earlier tickets Done before this fires; skip them
         nextTicket = 0;
@@ -137,13 +166,14 @@ public class CuttingStation : MonoBehaviour
 
     void OnTicketFinished(Ticket ticket)
     {
-        if (ticket != null && (cuttablesByTicket.ContainsKey(ticket) || markersByTicket.ContainsKey(ticket)))
+        if (ticket != null && (cuttablesByTicket.ContainsKey(ticket) || ingredientsByTicket.ContainsKey(ticket) || markersByTicket.ContainsKey(ticket)))
             clearAt[ticket] = Time.time + clearDelay;
     }
 
     void Update()
     {
         UpdatePopIn();
+        UpdateIngredientPopIn();
         UpdateClears();
 
         if (conductor == null || conductor.Song == null || !conductor.IsPlaying) return;
@@ -167,11 +197,13 @@ public class CuttingStation : MonoBehaviour
             if (!markersByTicket.ContainsKey(ticket)) ShowMarkers(ticket);
             if (now < spawnTime) break;
 
-            SpawnCuttables(ticket);
+            if (Sliced) SpawnIngredients(ticket);
+            else SpawnCuttables(ticket);
             nextTicket++;
         }
 
         UpdateMarkers(now, spb);
+        UpdateIngredientLines(now, spb);
     }
 
     // spawnLeadBeats before the first chop, but not while the previous order's chops or chop swipe are still
@@ -224,10 +256,12 @@ public class CuttingStation : MonoBehaviour
             Debug.LogWarning($"CuttingStation: no target for a chop swipe to the {direction}", this);
             return;
         }
-        if (ticket == null || !cuttablesByTicket.TryGetValue(ticket, out var cuttables)) return;
-
+        if (ticket == null) return;
         scratchPieces.Clear();
-        foreach (Cuttable c in cuttables) if (c != null) c.TakeHalves(scratchPieces);
+        if (cuttablesByTicket.TryGetValue(ticket, out var cuttables))
+            foreach (Cuttable c in cuttables) if (c != null) c.TakeHalves(scratchPieces);
+        if (ingredientsByTicket.TryGetValue(ticket, out var ingredients))
+            foreach (SliceableIngredient ing in ingredients) if (ing != null) ing.TakePieces(scratchPieces); // cut or not
         if (scratchPieces.Count == 0) return;
 
         Vector3 along = cuttingBoard != null ? cuttingBoard.transform.right : Vector3.right;
@@ -251,6 +285,24 @@ public class CuttingStation : MonoBehaviour
 
         var list = markerListPool.Count > 0 ? markerListPool.Pop() : new List<Renderer>();
         float size = Mathf.Max(cuttableScale.x, cuttableScale.z) * markerSize;
+
+        if (Sliced)
+        {
+            // one marker under each ingredient, its footprint
+            foreach (PlannedIngredient p in PlanFor(ticket))
+            {
+                Renderer marker = markerPool.Count > 0 ? markerPool.Pop() : CreateMarker();
+                Transform board = cuttingBoard.transform;
+                Vector3 pos = board.TransformPoint(Vector3.zero) + board.rotation * p.localPosition;
+                pos.y = boardTopY + 0.002f;
+                marker.transform.SetPositionAndRotation(pos, board.rotation * Quaternion.Euler(90f, 0f, 0f));
+                marker.transform.localScale = new Vector3(p.type.length * 1.1f, p.type.radius * 2f * markerSize, 1f);
+                marker.gameObject.SetActive(true);
+                list.Add(marker);
+            }
+            markersByTicket[ticket] = list;
+            return;
+        }
 
         foreach (Note note in ChopNotes(ticket))
         {
@@ -385,6 +437,7 @@ public class CuttingStation : MonoBehaviour
         if (ticket == null) return;
         clearAt.Remove(ticket);
         HideMarkers(ticket);
+        ClearIngredients(ticket);
 
         if (!cuttablesByTicket.TryGetValue(ticket, out var list)) return;
         foreach (Cuttable c in list)
@@ -394,7 +447,192 @@ public class CuttingStation : MonoBehaviour
         cuttablesByTicket.Remove(ticket);
     }
 
+    // ---------- Sliced ingredients ----------
+
+    // which ingredients an order gets and where they lie (board space). Each kind always has its own number of
+    // cuts (apple 1, carrot 2, cucumber 4...), so the order's chops are slotted into ingredients whose cuts add
+    // up to them, in order: ingredient 1 takes the first chops, and so on. Of the ways that fit on the board,
+    // it prefers ones that change ingredient where the rhythm pauses (a longer gap between two chops), and
+    // fewer ingredients. Stable per order (seeded by its id), so the preview markers match.
+    List<PlannedIngredient> PlanFor(Ticket ticket)
+    {
+        if (plans.TryGetValue(ticket, out var plan)) return plan;
+        plan = new List<PlannedIngredient>();
+        plans[ticket] = plan;
+
+        List<Note> chops = ChopNotes(ticket);
+        int total = chops.Count;
+        var rng = new System.Random(ticket.id * 7919 + 17);
+        var usable = new List<IngredientType>();
+        foreach (IngredientType t in ingredientTypes) if (t != null) usable.Add(t);
+        int Cuts(IngredientType t) => t.CutsThatFit(slicing.minCutSpacing); // only as many as fit, well apart
+        if (usable.Count == 0 || total == 0) return plan;
+
+        float usableLength = boardLength * 0.9f;
+
+        // the gap after each chop, relative to the typical gap: a long one is a good place to switch ingredient
+        var gaps = new float[Mathf.Max(0, total - 1)];
+        float meanGap = 0f;
+        for (int i = 0; i < gaps.Length; i++) { gaps[i] = (float)(chops[i + 1].time - chops[i].time); meanGap += gaps[i]; }
+        if (gaps.Length > 0) meanGap /= gaps.Length;
+
+        List<IngredientType> best = null;
+        float bestScore = float.MinValue;
+        var current = new List<IngredientType>();
+        void Search(int done)
+        {
+            if (done == total)
+            {
+                if (!FitsOnBoard(current, usableLength)) return;
+                float score = -0.6f * current.Count + (float)rng.NextDouble() * 0.9f;
+                int at = 0;
+                for (int i = 0; i < current.Count - 1; i++)
+                {
+                    at += Cuts(current[i]);
+                    if (meanGap > 1e-4f) score += Mathf.Clamp(gaps[at - 1] / meanGap - 1f, -1f, 2f);
+                }
+                if (score > bestScore) { bestScore = score; best = new List<IngredientType>(current); }
+                return;
+            }
+            if (current.Count >= maxIngredients) return;
+            foreach (IngredientType t in usable)
+            {
+                if (done + Cuts(t) > total) continue;
+                current.Add(t);
+                Search(done + Cuts(t));
+                current.RemoveAt(current.Count - 1);
+            }
+        }
+        Search(0);
+
+        if (best != null)
+            foreach (IngredientType t in best) plan.Add(new PlannedIngredient { type = t, cuts = Cuts(t) });
+        else
+        {
+            // no mix adds up exactly (no 1-cut kind, or not enough room): biggest first, never more cuts than fit;
+            // any chops left over just have no guide (a cut anywhere still counts)
+            usable.Sort((u1, u2) => Cuts(u2).CompareTo(Cuts(u1)));
+            int remaining = total;
+            while (remaining > 0 && plan.Count < maxIngredients)
+            {
+                IngredientType t = usable.Find(u => Cuts(u) <= remaining) ?? usable[^1];
+                int cuts = Mathf.Min(Cuts(t), remaining);
+                plan.Add(new PlannedIngredient { type = t, cuts = cuts });
+                remaining -= cuts;
+            }
+        }
+
+        // end to end along the board, in as many rows as it takes, each row centered
+        var rows = new List<List<int>>();
+        float rowLength = 0f;
+        for (int i = 0; i < plan.Count; i++)
+        {
+            float len = plan[i].type.length;
+            if (rows.Count == 0 || (rowLength + ingredientGap + len > usableLength && rows[^1].Count > 0))
+            {
+                rows.Add(new List<int>());
+                rowLength = -ingredientGap;
+            }
+            rows[^1].Add(i);
+            rowLength += ingredientGap + len;
+        }
+        for (int r = 0; r < rows.Count; r++)
+        {
+            float rowTotal = -ingredientGap;
+            foreach (int i in rows[r]) rowTotal += ingredientGap + plan[i].type.length;
+            float x = rowTotal * 0.5f; // first one at the right, like the old slots
+            float z = (r - (rows.Count - 1) * 0.5f) * -rowSpacing;
+            foreach (int i in rows[r])
+            {
+                PlannedIngredient p = plan[i];
+                float half = p.type.HalfLength;
+                p.localPosition = new Vector3(x - half, cuttingBoard.transform.localScale.y * 0.5f + p.type.radius, z);
+                plan[i] = p;
+                x -= p.type.length + ingredientGap;
+            }
+        }
+        return plan;
+    }
+
+    void SpawnIngredients(Ticket ticket)
+    {
+#if UNITY_EDITOR
+        Debug.Log($"Now cooking #{ticket.id} {ticket.recipe.name}, first step at {ticket.startTime:F2}s");
+#endif
+        scratchTickets.Clear();
+        scratchTickets.AddRange(cuttablesByTicket.Keys);
+        foreach (var t in ingredientsByTicket.Keys) if (!scratchTickets.Contains(t)) scratchTickets.Add(t);
+        foreach (var t in markersByTicket.Keys) if (t != ticket && !scratchTickets.Contains(t)) scratchTickets.Add(t);
+        foreach (var t in scratchTickets) ClearTicket(t);
+
+        HideMarkers(ticket);
+
+        Transform board = cuttingBoard.transform;
+        Color color = GetTicketColor(ticket);
+        var list = new List<SliceableIngredient>();
+        foreach (PlannedIngredient p in PlanFor(ticket))
+        {
+            SliceableIngredient ing = SliceableIngredient.Create(p.type, p.cuts, color, slicing, transform);
+            ing.transform.SetPositionAndRotation(board.position + board.rotation * p.localPosition, board.rotation);
+            if (popInTime > 0f)
+            {
+                ing.transform.localScale = Vector3.one * 0.01f;
+                poppingIngredients.Add((ing.transform, Time.time));
+            }
+            list.Add(ing);
+        }
+        ingredientsByTicket[ticket] = list;
+    }
+
+    void UpdateIngredientPopIn()
+    {
+        for (int i = poppingIngredients.Count - 1; i >= 0; i--)
+        {
+            var (t, start) = poppingIngredients[i];
+            if (t == null) { poppingIngredients.RemoveAt(i); continue; }
+            float k = Mathf.Clamp01((Time.time - start) / popInTime);
+            float s = k < 1f ? Mathf.Sin(k * Mathf.PI * 0.5f) * (1f + 0.15f * Mathf.Sin(k * Mathf.PI)) : 1f;
+            t.localScale = Vector3.one * Mathf.Max(0.01f, s);
+            if (k >= 1f) poppingIngredients.RemoveAt(i);
+        }
+    }
+
+    // cut lines pulse on the beat, like the markers
+    void UpdateIngredientLines(double now, double spb)
+    {
+        if (ingredientsByTicket.Count == 0) return;
+        float beatPhase = (float)(now / spb - System.Math.Floor(now / spb));
+        float pulse = 1f - markerBeatPulse * beatPhase;
+        foreach (var list in ingredientsByTicket.Values)
+            foreach (SliceableIngredient ing in list) if (ing != null) ing.SetPulse(pulse);
+    }
+
+    void ClearIngredients(Ticket ticket)
+    {
+        if (!ingredientsByTicket.TryGetValue(ticket, out var list)) return;
+        foreach (SliceableIngredient ing in list) if (ing != null) Destroy(ing.gameObject); // and pieces still on it
+        ingredientsByTicket.Remove(ticket);
+        plans.Remove(ticket);
+    }
+
     // ---------- Layout ----------
+
+    // whether these ingredients, end to end, fit in maxRows rows along the board
+    bool FitsOnBoard(List<IngredientType> types, float usableLength)
+    {
+        int rows = 1;
+        float rowLength = -ingredientGap;
+        foreach (IngredientType t in types)
+        {
+            if (rowLength + ingredientGap + t.length > usableLength && rowLength > 0f)
+            {
+                rows++;
+                rowLength = -ingredientGap;
+            }
+            rowLength += ingredientGap + t.length;
+        }
+        return rows <= maxRows;
+    }
 
     List<Note> ChopNotes(Ticket ticket)
     {

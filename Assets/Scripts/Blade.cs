@@ -1,6 +1,12 @@
 using UnityEngine;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 
+// The knife's sharp edge. Cuts two kinds of things:
+//   SliceableIngredient (a cucumber, an apple...): chopping down into it from above near one of its cut lines
+//     (within Line Leniency) slices it at that line once the edge is past its middle. The line the edge is
+//     lined up with lights up. One chop per stroke: lift the edge back out to chop again.
+//   Cuttable (the old spheres, still used by some test scenes): cut by sweeping the edge through them.
+// Each cut is a Chop action for the Conductor, which judges its timing.
 public class Blade : MonoBehaviour
 {
     [Tooltip("The two ends of the sharp edge")]
@@ -11,6 +17,16 @@ public class Blade : MonoBehaviour
 
     [Tooltip("Cut completes when the edge is within this distance (meters) of the far surface")]
     [SerializeField] float completionMargin = 0.01f;
+
+    [Header("Slicing ingredients")]
+    [Tooltip("A chop this close (meters) to a guide line snaps to it; elsewhere it cuts where the knife came down.")]
+    [SerializeField, Min(0.001f)] float lineLeniency = 0.015f;
+    [Tooltip("The chop completes when the edge is this deep (0 = the ingredient's middle, 1 = its top, -1 = its bottom).")]
+    [SerializeField, Range(-1f, 1f)] float chopDepth = 0.1f;
+    [Tooltip("A chop has to come in from above: the edge must first touch the ingredient higher than this (same scale).")]
+    [SerializeField, Range(-1f, 1f)] float entryHeight = 0.3f;
+    [Tooltip("The line under the edge lights up while the edge is within this height (meters) above the ingredient.")]
+    [SerializeField, Min(0f)] float highlightHeight = 0.2f;
 
     [Header("Haptics")]
     [SerializeField] bool haptics = true;
@@ -48,6 +64,7 @@ public class Blade : MonoBehaviour
         }
 
         bool held = grab != null && grab.isSelected;
+        UpdateSlicing(a, b, held);
         var all = Cuttable.All;
 
         for (int k = all.Count - 1; k >= 0; k--)
@@ -129,6 +146,159 @@ public class Blade : MonoBehaviour
 
         c.bladeProgress = e > 1e-4f ? Mathf.Clamp01((s + e) / (2f * e)) : 1f;
         return false;
+    }
+
+    // ---------- Slicing ingredients ----------
+
+    bool insideIngredient; // the edge is in an ingredient (any)
+    bool chopArmed;        // ...and came in from above: going deep enough is a chop
+
+    struct Contact
+    {
+        public bool inside;           // the edge is within the ingredient here
+        public float depth;           // edge height relative to the ingredient's axis, in radii (1 = top)
+        public SliceableIngredient.Line line; // nearest guide line within leniency (null = none): the cut snaps to it
+        public float lineDistance;
+        public SliceableIngredient ingredient;
+        public SlicePiece piece;      // where the edge is
+        public float x;               // ...and where along the piece's axis (local)
+    }
+
+    void UpdateSlicing(Vector3 a, Vector3 b, bool held)
+    {
+        var all = SliceableIngredient.All;
+        if (all.Count == 0) return;
+
+        if (!held)
+        {
+            insideIngredient = chopArmed = false;
+            foreach (var ing in all) ing.Highlight(null);
+            return;
+        }
+
+        // highlight the line the edge is lined up with
+        Contact now = Probe(a, b, true);
+
+        for (int i = 1; i <= substeps; i++)
+        {
+            float t = i / (float)substeps;
+            Contact c = i == substeps ? now : Probe(Vector3.Lerp(prevA, a, t), Vector3.Lerp(prevB, b, t), false);
+
+            if (!c.inside)
+            {
+                insideIngredient = chopArmed = false; // out: the next chop can start
+                continue;
+            }
+            if (!insideIngredient)
+            {
+                insideIngredient = true;
+                chopArmed = c.depth >= entryHeight; // came in from above (not sliding in from the side)
+                if (chopArmed && c.line != null) Pulse(cutStartAmplitude, cutStartDuration);
+            }
+            if (chopArmed && c.depth <= chopDepth)
+            {
+                chopArmed = false; // one chop per stroke: it counts wherever it lands; guides only show where to cut
+                bool sliced = c.line != null ? c.ingredient.Cut(c.line) : c.ingredient.CutAt(c.piece, c.x);
+                Pulse(sliced ? chopAmplitude : cutStartAmplitude, chopDuration);
+                if (conductor != null) conductor.RegisterAction(ActionType.Chop);
+                break;
+            }
+        }
+    }
+
+    // where the edge segment a-b is relative to the ingredients' pieces
+    Contact Probe(Vector3 a, Vector3 b, bool highlight)
+    {
+        Contact best = default;
+        best.depth = float.MaxValue;
+        SliceableIngredient.Line lit = null;
+        SliceableIngredient litOwner = null;
+        float litDistance = float.MaxValue;
+        Vector3 up = Vector3.up;
+
+        foreach (SliceableIngredient ing in SliceableIngredient.All)
+        {
+            if (ing.Taken) continue;
+            IngredientType type = ing.Type;
+            foreach (SlicePiece piece in ing.Pieces)
+            {
+                if (piece == null) continue;
+                Transform t = piece.transform;
+                float scale = t.lossyScale.x;
+                Vector3 p0 = t.TransformPoint(new Vector3(piece.X0, 0f, 0f));
+                Vector3 p1 = t.TransformPoint(new Vector3(piece.X1, 0f, 0f));
+                ClosestBetweenSegments(a, b, p0, p1, out Vector3 onEdge, out Vector3 onAxis, out float axisT);
+
+                float x = Mathf.Lerp(piece.X0, piece.X1, axisT);         // local position along the axis
+                float r = Mathf.Max(type.RadiusAt(x), type.radius * 0.35f) * scale;
+                Vector3 v = onEdge - onAxis;
+                float h = Vector3.Dot(v, up);
+                float lateral = (v - up * h).magnitude;
+                bool over = lateral <= r * 1.2f;
+
+                // nearest of this piece's lines
+                SliceableIngredient.Line line = null;
+                float lineDistance = float.MaxValue;
+                foreach (var l in ing.Lines)
+                {
+                    if (l.piece != piece) continue;
+                    float d = Mathf.Abs(l.x - x) * scale;
+                    if (d < lineDistance) { lineDistance = d; line = l; }
+                }
+                if (lineDistance > lineLeniency) line = null;
+
+                if (highlight && line != null && over && h <= r + highlightHeight && h >= -r && lineDistance < litDistance)
+                {
+                    lit = line; litOwner = ing; litDistance = lineDistance;
+                }
+
+                bool inside = over && h <= r * 1.05f && h >= -r * 1.6f;
+                if (!inside) continue;
+                float depth = h / r;
+                // prefer a contact with a line, then the deepest
+                bool better = !best.inside || (line != null && best.line == null)
+                           || ((line != null) == (best.line != null) && depth < best.depth);
+                if (better)
+                {
+                    best.inside = true;
+                    best.depth = depth;
+                    best.line = line;
+                    best.lineDistance = lineDistance;
+                    best.ingredient = ing;
+                    best.piece = piece;
+                    best.x = x;
+                }
+            }
+        }
+
+        if (highlight)
+            foreach (SliceableIngredient ing in SliceableIngredient.All) ing.Highlight(ing == litOwner ? lit : null);
+        return best;
+    }
+
+    // closest points between segments p1-q1 and p2-q2 (t = fraction along the second)
+    static void ClosestBetweenSegments(Vector3 p1, Vector3 q1, Vector3 p2, Vector3 q2, out Vector3 c1, out Vector3 c2, out float t)
+    {
+        Vector3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
+        float a = Vector3.Dot(d1, d1), e = Vector3.Dot(d2, d2), f = Vector3.Dot(d2, r);
+        float s;
+        if (a <= 1e-9f && e <= 1e-9f) { s = t = 0f; }
+        else if (a <= 1e-9f) { s = 0f; t = Mathf.Clamp01(f / e); }
+        else
+        {
+            float c = Vector3.Dot(d1, r);
+            if (e <= 1e-9f) { t = 0f; s = Mathf.Clamp01(-c / a); }
+            else
+            {
+                float b = Vector3.Dot(d1, d2), denom = a * e - b * b;
+                s = denom > 1e-9f ? Mathf.Clamp01((b * f - c * e) / denom) : 0f;
+                t = (b * s + f) / e;
+                if (t < 0f) { t = 0f; s = Mathf.Clamp01(-c / a); }
+                else if (t > 1f) { t = 1f; s = Mathf.Clamp01((b - c) / a); }
+            }
+        }
+        c1 = p1 + d1 * s;
+        c2 = p2 + d2 * t;
     }
 
     void Complete(Cuttable c, Vector3 edgePoint, Vector3 edgeDir)
