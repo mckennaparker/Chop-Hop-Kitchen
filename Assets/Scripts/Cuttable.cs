@@ -194,6 +194,7 @@ public class Cuttable : MonoBehaviour
             float side = i == 0 ? 1f : -1f;   // +1 keeps the -normal side
 
             BuildCollider(h, nl, w, side);
+            DescribePiece(h, nl, w, side);
 
             // Match the sphere's world pose and scale so the local-space plane and hull line up
             var t = h.go.transform;
@@ -238,8 +239,8 @@ public class Cuttable : MonoBehaviour
         float thickness = Mathf.Max(0.03f * R, R - side * dc);
         float rho = Mathf.Sqrt(Mathf.Max(0f, R * R - dc * dc));
 
-        float width = 1.15f * Mathf.Max(0.03f * R, rho * 1.4f);
-        float height = 1.15f * Mathf.Max(0.02f * R, thickness * 0.7f);
+        float width = 1.05f * Mathf.Max(0.03f * R, rho * 1.4f);
+        float height = 1.05f * Mathf.Max(0.02f * R, thickness * 0.7f);
 
         h.boxT.localRotation = Quaternion.FromToRotation(Vector3.up, b);
         h.boxT.localPosition = planePoint + b * (height * 0.5f);
@@ -247,6 +248,39 @@ public class Cuttable : MonoBehaviour
         h.box.center = Vector3.zero;
         h.box.size = 1.3f * new Vector3(width, height, width); //  add 1.1f because the shader will reveal the table accidentally when object is intersecting inside the table
     }
+    // Hands the cut halves over to the caller (e.g. to fling them off the board): they become plain kinematic
+    // pieces the caller owns and must destroy. This cuttable builds fresh halves for its next use.
+    // Adds nothing if it hasn't been cut.
+    public void TakeHalves(List<Transform> into)
+    {
+        if (!isCut || halves == null) return;
+
+        foreach (var h in halves)
+        {
+            if (h == null || h.go == null || !h.go.activeSelf) continue;
+            SetVelocity(h.rb, Vector3.zero);
+            h.rb.angularVelocity = Vector3.zero;
+            h.rb.isKinematic = true;
+            h.box.enabled = false;   // they fly along a scripted path; nothing should knock them off it
+            h.go.name = $"{name}_piece";
+            into.Add(h.go.transform);
+        }
+
+        halves = null;
+        BuildHalves();
+    }
+
+    // records which way this half bulges and where its flat face is, for whoever catches it later
+    void DescribePiece(Half h, Vector3 nl, float w, float side)
+    {
+        if (!h.go.TryGetComponent(out CutPiece piece)) piece = h.go.AddComponent<CutPiece>();
+        float dc = Vector3.Dot(nl, sphere.center) + w;        // center-to-plane signed distance
+        piece.localBulge = -side * nl;                        // same as BuildCollider's bulge direction
+        // flat face center (center - nl * dc) relative to the pivot, measured along the bulge
+        piece.localFlatOffset = Vector3.Dot(sphere.center - nl * dc, piece.localBulge);
+        piece.localRadius = sphere.radius;
+    }
+
     public void HideHalves()
     {
         if (halves == null) return;

@@ -12,7 +12,7 @@
       ] },
     { "name": "Soup", "steps": [
       { "action": "chop", "beat": 0 }, { "action": "chop", "beat": 1 },
-      { "action": "stir", "beat": 2 }, { "action": "stir", "beat": 3 }, { "action": "plate", "beat": 5 } ] },
+      { "action": "stir", "beat": 2, "length": 2 }, { "action": "plate", "beat": 5 } ] },
     { "name": "Salad", "steps": [
       { "action": "chop", "beat": 0 }, { "action": "chop", "beat": 0.5 }, { "action": "chop", "beat": 1 },
       { "action": "chop", "beat": 1.5 }, { "action": "plate", "beat": 3 } ] }

@@ -44,6 +44,12 @@ public class TicketView : MonoBehaviour
     [SerializeField] Color beatLineColor = new(0f, 0f, 0f, 0.12f);
     [SerializeField] Color measureLineColor = new(0f, 0f, 0f, 0.35f);
 
+    [Header("Hold notes (stir)")]
+    [SerializeField] float holdTailWidth = 34f;
+    [SerializeField, Range(0f, 1f)] float holdTailAlpha = 0.45f;     // waiting
+    [SerializeField, Range(0f, 1f)] float holdingTailAlpha = 0.95f;  // being held
+    [SerializeField] Color missedTailColor = new(0.5f, 0.5f, 0.5f, 0.45f);
+
     [Header("Size and motion")]
     [SerializeField] Vector2 compactSize = new(220f, 150f);
     [SerializeField] Vector2 activeSize = new(260f, 520f);
@@ -57,6 +63,7 @@ public class TicketView : MonoBehaviour
     RectTransform rect;
     readonly List<StepView> steps = new();
     readonly List<Image> beatLines = new();
+    readonly List<(Note note, Image tail, Color color)> holdTails = new();
     Vector2 targetSize;
     int shownCountdown = int.MinValue;
 
@@ -88,8 +95,11 @@ public class TicketView : MonoBehaviour
             Image icon = Instantiate(iconPrefab, iconRow);
             icon.sprite = style.icon;
             icon.color = style.color;
+            icon.rectTransform.localScale = ActionStyles.IconScale(note);
 
             // tell the player where to turn on the first step and whenever the station changes
+            if (note.IsHold) holdTails.Add((note, CreateHoldTail(), style.color));
+
             StepView step = Instantiate(stepPrefab, stepContainer);
             step.Bind(note, style, showStation: style.station != previousStation);
             steps.Add(step);
@@ -170,6 +180,17 @@ public class TicketView : MonoBehaviour
         foreach (StepView step in steps)
             step.Rect.anchoredPosition = new Vector2(0f, LaneY(step.Note.time, now));
 
+        foreach (var (note, tail, color) in holdTails)
+        {
+            // a bar from the note's start up to its end, so the player sees how long to keep stirring
+            RectTransform r = tail.rectTransform;
+            r.anchoredPosition = new Vector2(0f, LaneY(note.time, now));
+            r.sizeDelta = new Vector2(holdTailWidth, (float)(note.Duration * unitsPerSecond));
+            tail.color = note.result == Judgement.Miss ? missedTailColor
+                       : new Color(color.r, color.g, color.b,
+                                   note.holdState == HoldState.Holding || note.judged ? holdingTailAlpha : holdTailAlpha);
+        }
+
         UpdateBeatLines(now);
     }
 
@@ -200,6 +221,19 @@ public class TicketView : MonoBehaviour
             r.sizeDelta = new Vector2(0f, downbeat ? measureLineThickness : beatLineThickness);
             line.color = downbeat ? measureLineColor : beatLineColor;
         }
+    }
+
+    // drawn behind every step (first sibling) so the step badge sits on the bar's start
+    Image CreateHoldTail()
+    {
+        Image tail = Instantiate(beatLinePrefab, stepContainer);
+        tail.name = "HoldTail";
+        tail.transform.SetAsFirstSibling();
+        RectTransform r = tail.rectTransform;
+        r.anchorMin = r.anchorMax = new Vector2(0.5f, 0f);
+        r.pivot = new Vector2(0.5f, 0f); // grows upward from the start beat
+        tail.raycastTarget = false;
+        return tail;
     }
 
     Image CreateBeatLine()
