@@ -33,6 +33,7 @@ public class TicketRailView : MonoBehaviour
         conductor.TicketFinished += OnFinished;
         conductor.NoteHit += OnHit;
         conductor.NoteMissed += OnJudged;
+        Rebuild(); // switched on mid-song (e.g. the ticket UI variant was toggled): catch up
     }
 
     void OnDisable()
@@ -44,6 +45,24 @@ public class TicketRailView : MonoBehaviour
         conductor.TicketFinished -= OnFinished;
         conductor.NoteHit -= OnHit;
         conductor.NoteMissed -= OnJudged;
+        Clear(); // a hidden rail drops its tickets; it rebuilds them if it's shown again
+    }
+
+    // recreate views for every ticket currently on the rail, in play order
+    void Rebuild()
+    {
+        Clear();
+        if (!conductor.IsPlaying || conductor.Song == null) return;
+
+        foreach (Ticket ticket in conductor.Song.tickets)
+        {
+            if (ticket.state is not (TicketState.Queued or TicketState.Active)) continue;
+            OnQueued(ticket);
+            if (ticket.state == TicketState.Active) OnActivated(ticket);
+            TicketView view = views[ticket];
+            foreach (Note note in ticket.notes)
+                if (note.judged) view.OnNoteJudged(note);
+        }
     }
 
     void OnQueued(Ticket ticket)
@@ -60,10 +79,11 @@ public class TicketRailView : MonoBehaviour
         Layout();
     }
 
+    // the view only expands once it reaches the active slot (see Layout), so an early-activated ticket
+    // waiting behind one that's still finishing stays compact instead of overlapping it
     void OnActivated(Ticket ticket)
     {
-        if (!views.TryGetValue(ticket, out TicketView view)) return;
-        view.SetState(TicketState.Active);
+        if (!views.ContainsKey(ticket)) return;
         Layout();
     }
 
@@ -97,6 +117,7 @@ public class TicketRailView : MonoBehaviour
         {
             current = waiting[0];
             waiting.RemoveAt(0);
+            current.SetState(TicketState.Active);
             current.MoveTo(activeSlot);
         }
 

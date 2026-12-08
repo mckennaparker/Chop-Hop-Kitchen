@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.UI;
 
 // One shared asset that says how each action looks: icon, color, label, and which station it's at.
 // Tickets, steps and station cues all read from this so the colors stay consistent everywhere.
@@ -30,6 +31,35 @@ public class ActionStyles : ScriptableObject
     // swipe icons are drawn pointing right; mirror them for left swipes
     public static Vector3 IconScale(Note note) =>
         note != null && note.direction == SwipeDirection.Left ? new Vector3(-1f, 1f, 1f) : Vector3.one;
+
+    // an arrow showing which way a swipe goes, for text: "←" / "→"
+    public static string Arrow(SwipeDirection direction) => direction switch
+    {
+        SwipeDirection.Left => "←",
+        SwipeDirection.Right => "→",
+        _ => "",
+    };
+
+    // the badge-and-glyph look used by icon chips: a colored badge with the white action glyph on it.
+    // With no glyph image (older prefabs), the icon goes straight on `badge`, tinted with the action color.
+    public static void ApplyIcon(Image badge, Image glyph, Entry style, Note note)
+    {
+        if (glyph == null)
+        {
+            if (badge == null) return;
+            badge.sprite = style.icon;
+            badge.color = style.color;
+            badge.preserveAspect = true;
+            badge.rectTransform.localScale = IconScale(note);
+            return;
+        }
+        if (badge != null) badge.color = style.color;
+        glyph.sprite = style.icon;
+        glyph.enabled = style.icon != null;
+        glyph.color = Color.white;
+        glyph.preserveAspect = true;
+        glyph.rectTransform.localScale = IconScale(note);
+    }
 
     [SerializeField] List<Entry> entries = new();
 
