@@ -33,6 +33,8 @@ public class Conductor : MonoBehaviour
     [SerializeField] double tolerance = 0.1;      // seconds allowed on either side of a note's time
     [SerializeField] double perfectWindow = 0.035; // hits this close to the beat count as Perfect
     [Header("Swipes")]
+    [Tooltip("A swipe counts whenever the player does it: from the moment the order's earlier steps (its chops) are all done, through the next order's chopping, until the next order's own swipe is due. Off = only within Swipe Early / Late Beats of its beat.")]
+    [SerializeField] bool swipeAnytime = true;
     [Tooltip("Swipes get a wide window, so the player has ample time: up to this many beats early, but never before the order's previous step (the chopping has to be done first).")]
     [SerializeField] double swipeEarlyBeats = 2;
     [Tooltip("...and up to this many beats late, but closing Swipe Clearance seconds before the next order's first step (its cuttables replace the board).")]
@@ -223,6 +225,7 @@ public class Conductor : MonoBehaviour
             if (delta < -maxEarlyWindow) break; // this and all later notes are too far ahead
             if (note.judged || note.IsHold || note.type != type || note.direction != direction) continue; // holds are judged by UpdateHolds
             if (delta < -note.earlyWindow || delta > note.lateWindow) continue;
+            if (note.IsSwipe && swipeAnytime && !EarlierStepsJudged(note)) continue; // still chopping
 
             Judge(note, true, delta, PerfectWindow(note));
             return true;
@@ -250,11 +253,73 @@ public class Conductor : MonoBehaviour
                 if (!note.IsSwipe) continue;
 
                 double previous = i > 0 ? ticket.notes[i - 1].time : double.MinValue;
-                note.earlyWindow = Math.Max(Math.Min(swipeEarlyBeats * spb, note.time - previous - 0.05), Math.Min(tolerance, 0.05));
-                note.lateWindow = Math.Max(Math.Min(swipeLateBeats * spb, nextStart - swipeClearance - note.time), tolerance);
+                if (swipeAnytime)
+                {
+                    // opens once the previous step is done (RegisterAction checks), which can be a hit up to
+                    // `tolerance` early; the first step of an order opens when its ticket expands into a lane
+                    double opens = i > 0 ? previous - tolerance : ticket.startTime - activeLeadBeats * spb;
+                    // stays open through the next order's chopping (its pieces stay on the board), until that
+                    // order's own swipe is due
+                    double nextSwipe = NextSwipeTime(t + 1);
+                    double closes = nextSwipe != double.MaxValue ? nextSwipe - tolerance
+                                  : note.time + AnytimeLastLateBeats * spb;
+                    if (nextStart != double.MaxValue) closes = Math.Max(closes, nextStart - swipeClearance);
+                    note.earlyWindow = Math.Max(note.time - opens, Math.Min(tolerance, 0.05));
+                    note.lateWindow = Math.Max(closes - note.time, tolerance);
+                }
+                else
+                {
+                    note.earlyWindow = Math.Max(Math.Min(swipeEarlyBeats * spb, note.time - previous - 0.05), Math.Min(tolerance, 0.05));
+                    note.lateWindow = Math.Max(Math.Min(swipeLateBeats * spb, nextStart - swipeClearance - note.time), tolerance);
+                }
                 maxEarlyWindow = Math.Max(maxEarlyWindow, note.earlyWindow);
             }
         }
+    }
+
+    const double AnytimeLastLateBeats = 8; // the song's last order has no next one to close its swipe window
+
+    // beat time of the first swipe in tickets from `from` on (MaxValue if none)
+    double NextSwipeTime(int from)
+    {
+        for (int t = from; t < Song.tickets.Count; t++)
+            foreach (Note n in Song.tickets[t].notes)
+                if (n.IsSwipe) return n.time;
+        return double.MaxValue;
+    }
+
+    // every step of the note's order before it has been hit or missed
+    public static bool EarlierStepsJudged(Note note)
+    {
+        if (note.ticket == null) return true;
+        foreach (Note n in note.ticket.notes)
+        {
+            if (n == note) return true;
+            if (!n.judged) return false;
+        }
+        return true;
+    }
+
+    // a swipe note can be done right now: its window is open and the order's chopping is finished
+    public bool CanSwipeNow(Note note) =>
+        note != null && !note.judged && SongTime >= note.time - note.earlyWindow && SongTime <= note.time + note.lateWindow
+        && (!swipeAnytime || EarlierStepsJudged(note));
+
+    // a swipe the player can do right now (its window is open and its order's chopping is finished), or null;
+    // the earliest one going `preferred` if there is one, else the earliest
+    public Note DueSwipe(SwipeDirection preferred = SwipeDirection.None)
+    {
+        if (!IsPlaying) return null;
+        Note first = null;
+        for (int i = firstPending; i < Song.notes.Count; i++)
+        {
+            Note note = Song.notes[i];
+            if (note.time - SongTime > maxEarlyWindow) break;
+            if (!note.IsSwipe || !CanSwipeNow(note)) continue;
+            if (preferred == SwipeDirection.None || note.direction == preferred) return note;
+            first ??= note;
+        }
+        return first;
     }
 
     // latest song time a tap note can still be hit

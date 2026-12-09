@@ -590,14 +590,16 @@ public static class TicketRailBuilder
     }
 
     // duplicates the options panel's "Play Again" button into a new button that calls `action`
-    static TMP_Text AddOptionButton(string id, UnityEngine.Events.UnityAction action)
+    internal static TMP_Text AddOptionButton(string id, UnityEngine.Events.UnityAction action)
     {
         GameObject content = GameObject.Find("Spatial Panel Scroll/Scroll View/Viewport/Content");
         if (content == null) { Debug.LogWarning($"TicketRailBuilder: options panel not found; add a {id} button yourself."); return null; }
 
         // fit every button without scrolling
         var canvas = (RectTransform)content.GetComponentInParent<Canvas>().transform;
-        canvas.sizeDelta = new Vector2(canvas.sizeDelta.x, Mathf.Max(canvas.sizeDelta.y, 560));
+        bool isNew = content.transform.Find($"List Item Button ({id})") == null;
+        int buttons = content.transform.childCount + (isNew ? 1 : 0);
+        canvas.sizeDelta = new Vector2(canvas.sizeDelta.x, Mathf.Max(canvas.sizeDelta.y, 560, 160 + 67 * buttons));
 
         Transform existing = content.transform.Find($"List Item Button ({id})");
         Transform template = content.transform.Find("List Item Button");

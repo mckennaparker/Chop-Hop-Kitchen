@@ -23,6 +23,12 @@ public class SlicePiece : MonoBehaviour
     BoxCollider box; // a box around the piece: nothing to cook on every cut, unlike a convex mesh collider
     MaterialPropertyBlock block;
     bool ownsMesh;
+    MeshFilter glowFilter;     // white glow shell over the piece (same mesh), when it's time to chop
+    MeshRenderer glowRenderer;
+    MaterialPropertyBlock glowBlock;
+    float glow;
+    int glowMaterialCount; // materials assigned to the glow renderer (one per submesh)
+    static readonly int IntensityId = Shader.PropertyToID("_Intensity");
 
     static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
     static readonly int ColorId = Shader.PropertyToID("_Color");
@@ -80,6 +86,43 @@ public class SlicePiece : MonoBehaviour
         Bounds b = mesh.bounds;
         box.center = b.center;
         box.size = b.size;
+
+        if (glowFilter != null) { glowFilter.sharedMesh = mesh; glow = -1f; } // re-apply (submesh count may change)
+    }
+
+    // 0 = off .. 1 = fully lit (needs Settings.glowMaterial)
+    internal void SetGlow(float amount)
+    {
+        if (settings == null || settings.glowMaterial == null) return;
+        if (glowRenderer == null)
+        {
+            if (amount <= 0f) return;
+            var go = new GameObject("Glow");
+            go.layer = gameObject.layer;
+            go.transform.SetParent(transform, false);
+            glowFilter = go.AddComponent<MeshFilter>();
+            glowFilter.sharedMesh = filter.sharedMesh;
+            glowRenderer = go.AddComponent<MeshRenderer>();
+            glowRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            glowRenderer.receiveShadows = false;
+            glowBlock = new MaterialPropertyBlock();
+            glow = -1f;
+        }
+        if (Mathf.Abs(amount - glow) < 0.005f) return;
+        glow = amount;
+        glowRenderer.enabled = amount > 0.001f;
+        if (!glowRenderer.enabled) return;
+        // one per submesh (skin and cut faces)
+        int count = Mathf.Max(1, filter.sharedMesh != null ? filter.sharedMesh.subMeshCount : 1);
+        if (glowMaterialCount != count)
+        {
+            var mats = new Material[count];
+            for (int i = 0; i < count; i++) mats[i] = settings.glowMaterial;
+            glowRenderer.sharedMaterials = mats;
+            glowMaterialCount = count;
+        }
+        glowBlock.SetFloat(IntensityId, amount);
+        glowRenderer.SetPropertyBlock(glowBlock);
     }
 
     internal void MakeDynamic(Vector3 velocity)
@@ -108,6 +151,7 @@ public class SlicePiece : MonoBehaviour
         // carries it now (its flight, then the plate in a waiter's hands)
         Body.interpolation = RigidbodyInterpolation.None;
         box.enabled = false; // it flies along a scripted path; nothing should knock it off
+        SetGlow(0f);
         transform.SetParent(null, true);
         name = $"{Type.name} piece";
 

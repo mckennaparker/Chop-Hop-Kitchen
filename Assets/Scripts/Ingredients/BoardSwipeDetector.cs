@@ -2,19 +2,25 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 
-// Chop swipe: the player drags the knife's edge quickly along the cutting board, left or right.
+// Chop swipe: the player sweeps the knife across the cutting board to push the pieces off to their station.
 //
-// The edge counts as on the board when its lowest point is within a few centimeters of the board's top (or
-// pushed through it: the knife doesn't collide). A stroke is measured from where the edge started moving
-// (touching down, or after slowing / turning around), so it can start anywhere, from rest. It registers the
-// moment the edge is moving fast and fairly straight and the stroke has covered enough distance: partway
-// through, not at its end, so it lands on the beat the player is aiming for. A stroke that starts at the
-// ingredients (at or behind the furthest one on the side it's swiped away from, or a little past it into the
-// board) only needs a short distance. One stroke = one swipe; it re-arms once the knife slows down or leaves
-// the board. The board's +X axis is "right" (toward the plating station).
+// A swipe is a sweep of the knife across the board, low over it:
+//   - Only while a swipe is due: from when the order's chopping is done until the next order's swipe (the
+//     Conductor's window). Before that nothing is detected, so moving the knife between cuts never counts.
+//   - Either way (Any Direction): the pieces always go to their own station, so a sweep the "wrong" way, or
+//     the wind-up before a sweep, does the job too. Off = only toward the station; moving the other way is
+//     ignored and the sweep is measured from where the knife turns around.
+//   - Low over the board: the knife's lowest point is within Sweep Height of the board's top (it doesn't
+//     need to touch it) and over the board, give or take Sweep Margin.
+//   - Far enough: once the knife has traveled Sweep Distance toward the station in one go, the swipe counts,
+//     partway through the sweep. Speed doesn't matter, so a slow push works as well as a fast flick; the knife
+//     only has to keep moving (it starts over if it stops, turns back or leaves the zone).
+//   - Not a chop: the motion must be mostly sideways rather than down, and the knife has to have been out
+//     of the ingredient for Chop Guard seconds.
+// One sweep = one swipe. The board's +X axis is "right" (toward the plating station).
 //
-// Feedback: a scraping rumble and sound that follow the drag speed, a streak on the board under the edge, a
-// whoosh and a sharp pulse on the swipe (stronger when it hits a note), and a tick as the pieces land.
+// Feedback: a scraping rumble and sound while the edge drags on the board, a streak under the edge, and a
+// whoosh and a sharp pulse on the swipe, and a tick as the pieces land.
 public class BoardSwipeDetector : MonoBehaviour
 {
     [SerializeField] Blade blade;
@@ -22,32 +28,35 @@ public class BoardSwipeDetector : MonoBehaviour
     [SerializeField] Transform board;
     [SerializeField] Conductor conductor;
 
-    [Header("Contact")]
-    [Tooltip("The edge is on the board when its lowest point is at most this high above the board's top (meters)...")]
+    [Header("Sweep")]
+    [Tooltip("A sweep either way counts (the pieces still go to their station). Off = only toward the station.")]
+    [SerializeField] bool anyDirection = true;
+    [Tooltip("The knife's lowest point must be at most this high above the board's top (meters).")]
+    [SerializeField, Min(0.01f)] float sweepHeight = 0.25f;
+    [Tooltip("How far past the board's edges still counts (meters).")]
+    [SerializeField, Min(0f)] float sweepMargin = 0.15f;
+    [Tooltip("Distance (meters) the knife must travel toward the station in one sweep.")]
+    [SerializeField, Min(0.02f)] float sweepDistance = 0.08f;
+    [Tooltip("At least this fraction of the sweep's movement must be sideways along the board (a chop is mostly downward).")]
+    [SerializeField, Range(0f, 1f)] float sideways = 0.5f;
+    [Tooltip("Moving back toward where it started by more than this (meters) starts the sweep over from there.")]
+    [SerializeField, Min(0.005f)] float turnBack = 0.04f;
+    [Tooltip("Holding the knife still (slower than Stall Speed, m/s) for Stall Time seconds starts the sweep over.")]
+    [SerializeField, Min(0f)] float stallSpeed = 0.06f;
+    [SerializeField, Min(0.05f)] float stallTime = 0.5f;
+    [Tooltip("Leaving the zone for longer than this (seconds) ends the sweep.")]
+    [SerializeField, Min(0f)] float exitGrace = 0.1f;
+    [Tooltip("A sweep only starts this many seconds after the knife last chopped (the chop's follow-through isn't a swipe).")]
+    [SerializeField, Min(0f)] float chopGuard = 0.15f;
+
+    [Header("Contact (for the scrape feedback)")]
+    [Tooltip("The edge is touching the board when its lowest point is at most this high above the board's top (meters)...")]
     [SerializeField, Min(0f)] float contactHeight = 0.04f;
     [Tooltip("...and no deeper than this below it.")]
     [SerializeField, Min(0f)] float maxDepth = 0.12f;
     [Tooltip("How far past the board's edges still counts as on it (meters).")]
     [SerializeField, Min(0f)] float boardMargin = 0.05f;
-
-    [Header("Swipe")]
-    [Tooltip("Straightness is judged on the stroke over this many recent seconds.")]
-    [SerializeField, Min(0.05f)] float swipeWindow = 0.15f;
-    [Tooltip("Distance along the board (meters) a stroke must cover, from where it started.")]
-    [SerializeField, Min(0.01f)] float minSwipeDistance = 0.09f;
-    [Tooltip("...or just this much if it started at the ingredients (see Start Leniency).")]
-    [SerializeField, Min(0.01f)] float minSweepDistance = 0.05f;
-    [Tooltip("A stroke 'starts at the ingredients' if it starts behind the furthest one on the side it's swiped away from, or up to this far (meters) past that one's middle, into the board.")]
-    [SerializeField, Min(0f)] float startLeniency = 0.06f;
-    [Tooltip("While the edge moves slower than this (m/s), the stroke's start follows it (a stroke starts when it gets going).")]
-    [SerializeField, Min(0f)] float strokeStartSpeed = 0.15f;
-    [Tooltip("Speed along the board (m/s) the edge must be moving at right now.")]
-    [SerializeField, Min(0.05f)] float minSwipeSpeed = 0.6f;
-    [Tooltip("How much of the motion must be along the board rather than across it (0-1).")]
-    [SerializeField, Range(0f, 1f)] float straightness = 0.7f;
-    [Tooltip("After a swipe, the next one can only start once the edge slows below this (m/s) or leaves the board.")]
-    [SerializeField, Min(0f)] float rearmSpeed = 0.25f;
-    [Tooltip("Current speed is measured over this many seconds.")]
+    [Tooltip("Drag speed is measured over this many seconds.")]
     [SerializeField, Min(0.01f)] float speedWindow = 0.05f;
 
     [Header("Haptics")]
@@ -58,7 +67,7 @@ public class BoardSwipeDetector : MonoBehaviour
     [SerializeField, Min(0.1f)] float fullScrapeSpeed = 1.2f;
     [SerializeField, Min(0f)] float minScrapeSpeed = 0.08f;
     [SerializeField, Min(0.02f)] float scrapeInterval = 0.05f;
-    [Tooltip("Pulse when a swipe registers but there's no note for it.")]
+    [Tooltip("Pulse when a swipe registers but there's no note for it (only without a Conductor).")]
     [SerializeField, Range(0f, 1f)] float swipeAmplitude = 0.4f;
     [SerializeField, Min(0f)] float swipeDuration = 0.05f;
     [Tooltip("Pulse when a swipe hits its note.")]
@@ -89,18 +98,29 @@ public class BoardSwipeDetector : MonoBehaviour
     struct Sample { public float time; public Vector3 pos; } // board space: x along, y up from the top, z across
 
     XRGrabInteractable grab;
-    readonly List<Sample> samples = new();
-    bool armed = true;
-    bool hasStroke;           // strokeOrigin is valid
-    Vector3 strokeOrigin;     // board space: where the current stroke started
-    float strokeSign;         // which way it's going (+1 right, -1 left, 0 not yet)
-    float lastContactTime = -1f, nextScrapeTime, lastHitTime = -10f, lastLandPulse, flashStart = -10f;
+    readonly List<Sample> samples = new(); // the edge while touching the board, for the scrape feedback
+
+    // the current sweep (board space)
+    bool sweeping;            // origin is valid
+    bool swiped;              // this sweep already counted
+    Vector3 origin;           // where the sweep started (or turned around)
+    float best;               // furthest it has got toward the station
+    float sweepDir;           // +1 right, -1 left (0 = either, without a Conductor)
+    float lastInZone = -10f, lastMoving;
+    Vector3 lastPos;
+    float lastPosTime;
+    bool hasLastPos;
+    float bestLogged;         // diagnostics: furthest a sweep got that didn't count
+
+    float nextScrapeTime, lastHitTime = -10f, lastLandPulse, flashStart = -10f;
     Color flashColor;
     AudioSource scrapeSource, oneShots;
     TrailRenderer streak;
 
     public bool OnBoard { get; private set; }
-    public float SpeedAlong { get; private set; } // m/s along the board, + = right
+    public float SpeedAlong { get; private set; } // m/s along the board while touching it, + = right
+    // how far the current sweep has got, 0..1 of Sweep Distance (0 when no swipe is due)
+    public float SweepProgress => sweeping && !swiped ? Mathf.Clamp01(best / sweepDistance) : 0f;
 
     void Awake()
     {
@@ -125,7 +145,9 @@ public class BoardSwipeDetector : MonoBehaviour
     void OnDisable()
     {
         IngredientTarget.AnyLanded -= OnLanded;
-        ResetStroke();
+        EndSweep(null);
+        samples.Clear();
+        hasLastPos = false;
         if (scrapeSource != null) scrapeSource.Stop();
         if (streak != null) streak.emitting = false;
     }
@@ -135,148 +157,135 @@ public class BoardSwipeDetector : MonoBehaviour
         bool held = grab != null && grab.isSelected;
         if (!held || blade == null || board == null || blade.EdgeBase == null || blade.EdgeTip == null)
         {
-            ResetStroke();
+            EndSweep(null);
+            samples.Clear();
+            hasLastPos = false;
+            OnBoard = false;
+            SpeedAlong = 0f;
             UpdateFeedback(false, Vector3.zero, 0f);
             return;
         }
 
         float now = Time.time;
         Vector3 a = ToBoard(blade.EdgeBase.position), b = ToBoard(blade.EdgeTip.position);
-        Vector3 low = a.y < b.y ? a : b;
-        // a flat edge drags along its middle; a tilted one along its lower end
-        Vector3 contactPoint = Mathf.Abs(a.y - b.y) < 0.02f ? (a + b) * 0.5f : low;
+        Vector3 mid = (a + b) * 0.5f;
+        float lowest = Mathf.Min(a.y, b.y);
 
-        Vector2 half = HalfSize + Vector2.one * boardMargin;
-        OnBoard = Mathf.Abs(contactPoint.x) <= half.x && Mathf.Abs(contactPoint.z) <= half.y
-               && low.y <= contactHeight && low.y >= -maxDepth;
+        UpdateContact(now, a, b, lowest);
+        UpdateSweep(now, mid, lowest);
 
-        if (OnBoard)
+        lastPos = mid;
+        lastPosTime = now;
+        hasLastPos = true;
+    }
+
+    // ---- the sweep ----
+
+    void UpdateSweep(float now, Vector3 mid, float lowest)
+    {
+        float frameSpeed = hasLastPos && now > lastPosTime
+            ? new Vector2(mid.x - lastPos.x, mid.z - lastPos.z).magnitude / (now - lastPosTime) : 0f;
+
+        // which way the pieces have to go right now (0 = either); nothing is due = nothing to detect
+        float dir = 0f;
+        if (conductor != null)
         {
-            lastContactTime = now;
-            samples.Add(new Sample { time = now, pos = contactPoint });
+            Note due = conductor.DueSwipe();
+            if (due == null) { EndSweep(null); return; }
+            if (!anyDirection) dir = due.direction == SwipeDirection.Left ? -1f : 1f;
         }
-        else if (now - lastContactTime > 0.06f)
+        if (sweeping && dir != 0f && dir != sweepDir) EndSweep(null); // a different swipe is due now
+
+        Vector2 half = HalfSize + Vector2.one * sweepMargin;
+        bool inZone = Mathf.Abs(mid.x) <= half.x && Mathf.Abs(mid.z) <= half.y
+                   && lowest <= sweepHeight && lowest >= -maxDepth;
+        if (!inZone)
         {
-            ResetStroke(); // left the board: the stroke is over
+            if (now - lastInZone > exitGrace) EndSweep("left the board");
+            return;
+        }
+        lastInZone = now;
+
+        // the chop's follow-through doesn't count: the sweep starts once it's over
+        if (blade != null && now - blade.LastChopTime < chopGuard)
+        {
+            StartSweep(mid, dir, now);
+            return;
         }
 
-        if (!OnBoard && showDebugLogs && Mathf.Abs(contactPoint.x) <= half.x && Mathf.Abs(contactPoint.z) <= half.y
-                 && low.y > contactHeight && low.y < contactHeight + 0.1f && now - lastHighLog > 0.4f)
+        if (!sweeping) StartSweep(mid, dir, now);
+
+        // held still: start over from here
+        if (frameSpeed >= stallSpeed) lastMoving = now;
+        else if (now - lastMoving > stallTime)
         {
-            // over the board but too high to count: worth knowing if a swipe was meant
-            float speed = Time.deltaTime > 0f ? Mathf.Abs(contactPoint.x - lastHighX) / Time.deltaTime : 0f;
-            if (speed >= minSwipeSpeed)
+            if (best > turnBack) EndSweep("stopped");
+            StartSweep(mid, dir, now);
+            return;
+        }
+
+        // either way goes: the first clear movement picks the direction
+        if (sweepDir == 0f)
+        {
+            float moved = mid.x - origin.x;
+            if (Mathf.Abs(moved) < turnBack) return;
+            sweepDir = Mathf.Sign(moved);
+        }
+
+        float progress = (mid.x - origin.x) * sweepDir;
+        if (progress > best) best = progress;
+        if (progress < best - turnBack)
+        {
+            // turned back (or still winding up the other way): the sweep starts again from here
+            if (best > turnBack) EndSweep("turned back");
+            StartSweep(mid, dir, now);
+            return;
+        }
+
+        if (swiped || progress < sweepDistance) return;
+
+        Vector3 moved3 = mid - origin;
+        if (progress < sideways * moved3.magnitude)
+        {
+            if (showDebugLogs && bestLogged < progress)
             {
-                lastHighLog = now;
-                Debug.Log($"[Swipe] {Stamp} fast sweep over the board but the edge is {low.y * 100f:F1}cm up (counts from {contactHeight * 100f:F0}cm down)", this);
+                bestLogged = progress;
+                Debug.Log($"[Swipe] {Stamp} {progress * 100f:F0}cm sideways, but only {progress / moved3.magnitude:P0} of the movement (needs {sideways:P0}): moving {(moved3.y < 0f ? "down" : "up")} {Mathf.Abs(moved3.y) * 100f:F0}cm, across {Mathf.Abs(moved3.z) * 100f:F0}cm", this);
             }
+            return;
         }
-        lastHighX = contactPoint.x;
 
-        while (samples.Count > 0 && now - samples[0].time > swipeWindow) samples.RemoveAt(0);
-
-        Vector3 velocity = CurrentVelocity(now);
-        SpeedAlong = velocity.x;
-        float planarSpeed = new Vector2(velocity.x, velocity.z).magnitude;
-
-        if (OnBoard)
-        {
-            UpdateStroke(contactPoint);
-            DetectSwipe(contactPoint);
-        }
-        if (!armed && Mathf.Abs(SpeedAlong) < rearmSpeed) armed = true;
-
-        UpdateFeedback(OnBoard, contactPoint, planarSpeed);
+        swiped = true;
+        SwipeDirection went = sweepDir > 0f ? SwipeDirection.Right : SwipeDirection.Left;
+        // the swipe that's due (one going this way if two are open); with Any Direction it goes its own way
+        Note target = conductor != null ? conductor.DueSwipe(went) : null;
+        Swipe(target != null && anyDirection ? target.direction : went, progress, lowest);
     }
 
-    // the stroke starts where the edge touches down, and moves with it while it's slow or turns around
-    void UpdateStroke(Vector3 contact)
+    void StartSweep(Vector3 at, float dir, float now)
     {
-        float sign = Mathf.Abs(SpeedAlong) < strokeStartSpeed ? 0f : Mathf.Sign(SpeedAlong);
-        if (!hasStroke || sign == 0f || (strokeSign != 0f && sign != strokeSign))
-        {
-            if (hasStroke && strokeSign != 0f) ReportNearMiss(sign == 0f ? "slowed down" : "turned around");
-            strokeOrigin = contact;
-            hasStroke = true;
-        }
-        strokeSign = sign;
+        sweeping = true;
+        swiped = false;
+        origin = at;
+        best = 0f;
+        sweepDir = dir;
+        lastMoving = now;
+        bestLogged = 0f;
     }
 
-    void DetectSwipe(Vector3 contact)
+    void EndSweep(string why)
     {
-        if (!armed || samples.Count < 2 || !hasStroke || strokeSign == 0f) return;
-
-        float dir = strokeSign;
-        float stroke = (contact.x - strokeOrigin.x) * dir; // distance covered this stroke, in its direction
-
-        Vector3 travel = samples[^1].pos - samples[0].pos;  // recent motion, for straightness
-        float along = travel.x;
-        float planar = new Vector2(travel.x, travel.z).magnitude;
-
-        bool fast = Mathf.Abs(SpeedAlong) >= minSwipeSpeed;
-        bool straight = along * dir > 0f && Mathf.Abs(along) >= straightness * planar;
-        bool far = stroke >= minSwipeDistance || (stroke >= minSweepDistance && StartedAtIngredients(dir));
-        if (far && fast && straight)
-        {
-            Swipe(dir > 0f ? SwipeDirection.Right : SwipeDirection.Left);
-            nearMiss = null;
-        }
-        else if (showDebugLogs && Mathf.Abs(SpeedAlong) >= minSwipeSpeed * 0.6f)
-        {
-            // remember the closest this stroke came; logged when the stroke ends without a swipe
-            nearMiss = $"{(dir > 0f ? "right" : "left")} at {Mathf.Abs(SpeedAlong):F2} m/s (needs {minSwipeSpeed:F2}), " +
-                       $"{stroke * 100f:F1}cm so far (needs {minSwipeDistance * 100f:F0}, or {minSweepDistance * 100f:F0} from behind the ingredients), " +
-                       $"{(straight ? "straight" : "NOT straight")}";
-        }
+        if (why != null && showDebugLogs && sweeping && !swiped && best >= sweepDistance * 0.4f)
+            Debug.Log($"[Swipe] {Stamp} sweep {(sweepDir < 0f ? "left" : "right")} {why} after {best * 100f:F0}cm (needs {sweepDistance * 100f:F0}cm)", this);
+        sweeping = false;
+        swiped = false;
+        best = 0f;
     }
 
-    float lastHighX;
-    string nearMiss;     // diagnostics: why the current fast stroke hasn't counted (null = nothing to report)
-    float lastHighLog = -10f;
+    string Stamp => conductor != null ? $"song {conductor.SongTime:F2}s," : "";
 
-    void ReportNearMiss(string why)
+    void Swipe(SwipeDirection direction, float distance, float height)
     {
-        if (nearMiss != null && showDebugLogs)
-            Debug.Log($"[Swipe] {Stamp} no swipe ({why}): best was {nearMiss}", this);
-        nearMiss = null;
-    }
-
-    string Stamp => conductor != null ? $"song {conductor.SongTime:F2}s, frame {Time.unscaledDeltaTime * 1000f:F0}ms," : "";
-
-    readonly List<Vector3> scratchCenters = new();
-
-    // did this stroke start at or behind the furthest ingredient on the side it's moving away from (+ leniency)?
-    bool StartedAtIngredients(float dir)
-    {
-        bool any = false;
-        float furthest = 0f; // the middle of the trailing ingredient, along the swipe direction (board x * dir)
-        foreach (Cuttable c in Cuttable.All)
-        {
-            if (c == null || !c.gameObject.activeInHierarchy) continue;
-            Vector3 p = ToBoard(c.transform.position);
-            Vector2 half = HalfSize;
-            if (Mathf.Abs(p.x) > half.x || Mathf.Abs(p.z) > half.y) continue; // not on this board
-            float back = p.x * dir;
-            if (!any || back < furthest) furthest = back;
-            any = true;
-        }
-        scratchCenters.Clear();
-        foreach (SliceableIngredient ing in SliceableIngredient.All) if (!ing.Taken) ing.GetPieceCenters(scratchCenters);
-        foreach (Vector3 center in scratchCenters)
-        {
-            Vector3 p = ToBoard(center);
-            Vector2 half = HalfSize;
-            if (Mathf.Abs(p.x) > half.x || Mathf.Abs(p.z) > half.y) continue; // not on this board
-            float back = p.x * dir;
-            if (!any || back < furthest) furthest = back;
-            any = true;
-        }
-        return any && strokeOrigin.x * dir <= furthest + startLeniency;
-    }
-
-    void Swipe(SwipeDirection direction)
-    {
-        armed = false;
         bool hit = conductor != null && conductor.RegisterAction(ActionType.ChopSwipe, direction);
         if (hit) lastHitTime = Time.time;
 
@@ -289,7 +298,32 @@ public class BoardSwipeDetector : MonoBehaviour
         flashStart = Time.time;
         flashColor = hit ? hitColor : swipeColor;
 
-        if (showDebugLogs) Debug.Log($"Chop swipe {direction} at {SpeedAlong:F2} m/s ({(hit ? "hit" : "no note")})", this);
+        if (showDebugLogs)
+            Debug.Log($"[Swipe] {Stamp} swipe {direction} (knife went {(sweepDir > 0f ? "right" : "left")}) after {distance * 100f:F0}cm, knife {height * 100f:F0}cm above the board ({(hit ? "hit" : "no note")})", this);
+    }
+
+    // ---- touching the board: scrape feedback ----
+
+    void UpdateContact(float now, Vector3 a, Vector3 b, float lowest)
+    {
+        // a flat edge drags along its middle; a tilted one along its lower end
+        Vector3 contact = Mathf.Abs(a.y - b.y) < 0.02f ? (a + b) * 0.5f : (a.y < b.y ? a : b);
+        Vector2 half = HalfSize + Vector2.one * boardMargin;
+        OnBoard = Mathf.Abs(contact.x) <= half.x && Mathf.Abs(contact.z) <= half.y
+               && lowest <= contactHeight && lowest >= -maxDepth;
+
+        if (OnBoard) samples.Add(new Sample { time = now, pos = contact });
+        else samples.Clear();
+        while (samples.Count > 2 && now - samples[1].time >= speedWindow) samples.RemoveAt(0);
+
+        Vector3 velocity = Vector3.zero;
+        if (samples.Count >= 2)
+        {
+            float dt = samples[^1].time - samples[0].time;
+            if (dt > 0.005f) velocity = (samples[^1].pos - samples[0].pos) / dt;
+        }
+        SpeedAlong = velocity.x;
+        UpdateFeedback(OnBoard, contact, new Vector2(velocity.x, velocity.z).magnitude);
     }
 
     void UpdateFeedback(bool onBoard, Vector3 contactPoint, float speed)
@@ -334,30 +368,6 @@ public class BoardSwipeDetector : MonoBehaviour
         if (now - lastHitTime > 2f || now - lastLandPulse < 0.08f) return;
         lastLandPulse = now;
         GrabHaptics.Send(grab, landAmplitude, landDuration);
-    }
-
-    Vector3 CurrentVelocity(float now)
-    {
-        if (samples.Count < 2) return Vector3.zero;
-        Sample last = samples[^1];
-        for (int i = samples.Count - 2; i >= 0; i--)
-        {
-            float dt = last.time - samples[i].time;
-            if (dt >= speedWindow || i == 0)
-                return dt > 0.005f ? (last.pos - samples[i].pos) / dt : Vector3.zero;
-        }
-        return Vector3.zero;
-    }
-
-    void ResetStroke()
-    {
-        ReportNearMiss("left the board");
-        samples.Clear();
-        armed = true;
-        hasStroke = false;
-        strokeSign = 0f;
-        OnBoard = false;
-        SpeedAlong = 0f;
     }
 
     // board space: origin at the middle of the top face, axes along the board (unscaled meters)

@@ -5,7 +5,7 @@ using UnityEngine;
 // Shows the player, on the cutting board itself, which way the next swipe goes:
 //   - chevrons laid flat on the board, marching in the swipe direction (faster as the beat gets close)
 //   - a big arrow hovering over the back of the board, sliding the same way, with "SWIPE TO PLATE" under it
-// It fades in a few beats before a swipe note (dimmed while that order's chopping is still going on),
+// It appears once the swipe can be done (its order's chopping is finished) and grows stronger up to its beat,
 // flashes and shoots off on a hit, and fades out on a miss. The board's +X axis is "right" (toward the plate).
 public class SwipeCue : MonoBehaviour
 {
@@ -147,7 +147,8 @@ public class SwipeCue : MonoBehaviour
         float dt = Time.deltaTime;
         double spb = conductor != null && conductor.Song != null ? conductor.Song.SecondsPerBeat : 0.5;
 
-        Note next = conductor != null ? conductor.PeekNext(n => n.IsSwipe, leadBeats * spb) : null;
+        // look well ahead: a swipe can be done as soon as its order's chopping is finished
+        Note next = conductor != null ? conductor.PeekNext(n => n.IsSwipe, 16 * spb) : null;
         if (next != null && next != current)
         {
             current = next;
@@ -172,7 +173,10 @@ public class SwipeCue : MonoBehaviour
             double beatsLeft = (current.time - conductor.VisualTime) / spb;
             closeness = 1f - Mathf.Clamp01((float)(beatsLeft / leadBeats));
             // fades in over the lead, so it reads as "coming up" and is strongest right on the beat
-            target = PreviousStepsDone(current) ? maxIntensity * Mathf.Lerp(0.5f, 1f, closeness) : waitingIntensity;
+            // shown whenever the swipe can be done (the chopping is finished), strongest from its beat on
+            bool inLead = beatsLeft <= leadBeats;
+            target = conductor.CanSwipeNow(current) ? maxIntensity * Mathf.Lerp(0.5f, 1f, closeness)
+                   : inLead ? waitingIntensity : 0f;
         }
 
         float flash = 1f - Mathf.Clamp01((Time.time - flashStart) / hitTime);
@@ -214,17 +218,6 @@ public class SwipeCue : MonoBehaviour
         label.color = new Color(1f, 1f, 1f, alpha * (1f - flash));
         label.transform.localPosition = new Vector3(0f, 0.03f, half.y + 0.05f); // just behind the board's far edge
         label.transform.localRotation = Quaternion.Euler(arrowTilt, 0f, 0f);
-    }
-
-    bool PreviousStepsDone(Note note)
-    {
-        if (note.ticket == null) return true;
-        foreach (Note n in note.ticket.notes)
-        {
-            if (n == note) break;
-            if (!n.judged) return false;
-        }
-        return true;
     }
 
     void BuildChevrons(Vector2 half, Color color, float alpha)
