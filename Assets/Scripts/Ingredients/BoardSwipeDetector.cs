@@ -7,14 +7,14 @@ using UnityEngine.XR.Interaction.Toolkit.Interactables;
 // A swipe is a sweep of the knife across the board, low over it:
 //   - Only while a swipe is due: from when the order's chopping is done until the next order's swipe (the
 //     Conductor's window). Before that nothing is detected, so moving the knife between cuts never counts.
-//   - Either way (Any Direction): the pieces always go to their own station, so a sweep the "wrong" way, or
-//     the wind-up before a sweep, does the job too. Off = only toward the station; moving the other way is
-//     ignored and the sweep is measured from where the knife turns around.
+//   - Toward the station: moving the other way (a wind-up) is ignored and the sweep is measured from where
+//     the knife turns around. (Any Direction lets a sweep either way count; the pieces still go to their station.)
 //   - Low over the board: the knife's lowest point is within Sweep Height of the board's top (it doesn't
 //     need to touch it) and over the board, give or take Sweep Margin.
-//   - Far enough: once the knife has traveled Sweep Distance toward the station in one go, the swipe counts,
-//     partway through the sweep. Speed doesn't matter, so a slow push works as well as a fast flick; the knife
-//     only has to keep moving (it starts over if it stops, turns back or leaves the zone).
+//   - Far enough and fast: once the knife has traveled Sweep Distance toward the station in one go AND is
+//     moving toward it at Swipe Speed (smoothed, like the soup flick), the swipe counts, partway through the
+//     sweep. Drifting the knife across the board, or the follow-through of a cut, doesn't do it; a real swing does.
+//     The sweep starts over if the knife stops, turns back or leaves the zone.
 //   - Not a chop: the motion must be mostly sideways rather than down, and the knife has to have been out
 //     of the ingredient for Chop Guard seconds.
 // One sweep = one swipe. The board's +X axis is "right" (toward the plating station).
@@ -30,13 +30,15 @@ public class BoardSwipeDetector : MonoBehaviour
 
     [Header("Sweep")]
     [Tooltip("A sweep either way counts (the pieces still go to their station). Off = only toward the station.")]
-    [SerializeField] bool anyDirection = true;
+    [SerializeField] bool anyDirection = false;
     [Tooltip("The knife's lowest point must be at most this high above the board's top (meters).")]
-    [SerializeField, Min(0.01f)] float sweepHeight = 0.25f;
+    [SerializeField, Min(0.01f)] float sweepHeight = 0.08f;
     [Tooltip("How far past the board's edges still counts (meters).")]
-    [SerializeField, Min(0f)] float sweepMargin = 0.15f;
+    [SerializeField, Min(0f)] float sweepMargin = 0.08f;
     [Tooltip("Distance (meters) the knife must travel toward the station in one sweep.")]
-    [SerializeField, Min(0.02f)] float sweepDistance = 0.08f;
+    [SerializeField, Min(0.02f)] float sweepDistance = 0.15f;
+    [Tooltip("Speed (m/s) the knife must reach toward the station at some point in the sweep: a swing, not a drift.")]
+    [SerializeField, Min(0f)] float swipeSpeed = 0.7f;
     [Tooltip("At least this fraction of the sweep's movement must be sideways along the board (a chop is mostly downward).")]
     [SerializeField, Range(0f, 1f)] float sideways = 0.5f;
     [Tooltip("Moving back toward where it started by more than this (meters) starts the sweep over from there.")]
@@ -105,9 +107,11 @@ public class BoardSwipeDetector : MonoBehaviour
     bool swiped;              // this sweep already counted
     Vector3 origin;           // where the sweep started (or turned around)
     float best;               // furthest it has got toward the station
+    float peakAlong;          // fastest it has moved toward the station (m/s, smoothed)
     float sweepDir;           // +1 right, -1 left (0 = either, without a Conductor)
     float lastInZone = -10f, lastMoving;
     Vector3 lastPos;
+    Vector3 velocity;         // board space, smoothed (like the soup flick)
     float lastPosTime;
     bool hasLastPos;
     float bestLogged;         // diagnostics: furthest a sweep got that didn't count
@@ -160,6 +164,7 @@ public class BoardSwipeDetector : MonoBehaviour
             EndSweep(null);
             samples.Clear();
             hasLastPos = false;
+            velocity = Vector3.zero;
             OnBoard = false;
             SpeedAlong = 0f;
             UpdateFeedback(false, Vector3.zero, 0f);
@@ -185,6 +190,7 @@ public class BoardSwipeDetector : MonoBehaviour
     {
         float frameSpeed = hasLastPos && now > lastPosTime
             ? new Vector2(mid.x - lastPos.x, mid.z - lastPos.z).magnitude / (now - lastPosTime) : 0f;
+        velocity = hasLastPos && now > lastPosTime ? Vector3.Lerp(velocity, (mid - lastPos) / (now - lastPosTime), 0.6f) : Vector3.zero;
 
         // which way the pieces have to go right now (0 = either); nothing is due = nothing to detect
         float dir = 0f;
@@ -234,6 +240,7 @@ public class BoardSwipeDetector : MonoBehaviour
 
         float progress = (mid.x - origin.x) * sweepDir;
         if (progress > best) best = progress;
+        peakAlong = Mathf.Max(peakAlong, velocity.x * sweepDir);
         if (progress < best - turnBack)
         {
             // turned back (or still winding up the other way): the sweep starts again from here
@@ -255,6 +262,18 @@ public class BoardSwipeDetector : MonoBehaviour
             return;
         }
 
+        // a swing, not a push: somewhere in the sweep it got going toward the station (the hand may already be
+        // slowing down by the time it has gone far enough)
+        if (peakAlong < swipeSpeed)
+        {
+            if (showDebugLogs && bestLogged < progress)
+            {
+                bestLogged = progress;
+                Debug.Log($"[Swipe] {Stamp} {progress * 100f:F0}cm sideways, but only up to {peakAlong:F2} m/s toward the station (needs {swipeSpeed:F2})", this);
+            }
+            return;
+        }
+
         swiped = true;
         SwipeDirection went = sweepDir > 0f ? SwipeDirection.Right : SwipeDirection.Left;
         // the swipe that's due (one going this way if two are open); with Any Direction it goes its own way
@@ -268,6 +287,7 @@ public class BoardSwipeDetector : MonoBehaviour
         swiped = false;
         origin = at;
         best = 0f;
+        peakAlong = 0f;
         sweepDir = dir;
         lastMoving = now;
         bestLogged = 0f;

@@ -5,7 +5,10 @@ using System.Collections.Generic;
 // (that would silently drop Note.ticket and the parsed times on a domain reload).
 
 // Append new actions at the end: the values are stored by number in assets (e.g. ActionStyles).
-public enum ActionType { Chop, Stir, Plate, ChopSwipe }
+//   Flip  = toss the plate up off the plating station with the spoon (a plated recipe's finish, part 1)
+//   Smack = hit the tossed plate with the knife so it flies to the waiter (part 2: completes the order)
+//   Flick = flick soup out of the pot with the spoon into the waiter's bowl (a soup recipe's finish)
+public enum ActionType { Chop, Stir, Plate, ChopSwipe, Flip, Smack, Flick }
 
 // which way a swipe action sends the ingredients (as the player sees it, facing the cutting board):
 // Left = toward the pot, Right = toward the plating station
@@ -14,8 +17,8 @@ public enum SwipeDirection { None, Left, Right }
 public enum TicketState { Hidden, Queued, Active, Done }
 
 // how a finished order is served, decided by its last step:
-//   Pot   = ends with a stir: a waiter scoops a bowl of soup out of the pot
-//   Plate = ends with a chop swipe to the right: a waiter takes the dish off the plating station
+//   Pot   = ends with a flick (or, in older charts, a stir): the soup goes into a waiter's bowl
+//   Plate = ends with a smack (or, in older charts, a chop swipe to the right): the dish goes to a waiter
 public enum ServeKind { None, Pot, Plate }
 
 public enum Judgement { None, Perfect, Good, Miss }
@@ -30,6 +33,9 @@ public static class ActionTypeExtensions
 
     // swipes are single-moment (tap) notes that also carry a direction
     public static bool IsSwipe(this ActionType type) => type == ActionType.ChopSwipe;
+
+    // the big finishing moves at the end of a recipe: whole-arm gestures, so they get wider timing windows
+    public static bool IsFinisher(this ActionType type) => type is ActionType.Flip or ActionType.Smack or ActionType.Flick;
 }
 
 public class Song
@@ -107,8 +113,19 @@ public class Ticket
                 finalNote = n;
 
         serve = finalNote == null ? ServeKind.None
-              : finalNote.type == ActionType.Stir ? ServeKind.Pot
+              : finalNote.type is ActionType.Flick or ActionType.Stir ? ServeKind.Pot
+              : finalNote.type == ActionType.Smack ? ServeKind.Plate
               : finalNote.type == ActionType.ChopSwipe && finalNote.direction == SwipeDirection.Right ? ServeKind.Plate
               : ServeKind.None;
+    }
+
+    // the recipe ends with a finishing move the player does themselves (the waiter comes out ready to receive it)
+    public bool HasFinisher => finalNote != null && finalNote.type is ActionType.Smack or ActionType.Flick;
+
+    // the first unjudged note of this type in the order, or null
+    public Note Next(ActionType type)
+    {
+        foreach (Note n in notes) if (n.type == type && !n.judged) return n;
+        return null;
     }
 }

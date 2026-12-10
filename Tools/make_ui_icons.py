@@ -1,4 +1,4 @@
-# Usage: python Tools/make_ui_icons.py Assets/Art/UI
+# Usage: python Tools/make_ui_icons.py Assets/Art/UI [icon names...]
 # Draws the white-on-transparent UI glyphs used by the ticket rail and the board swipe cue.
 # Everything is drawn 4x and downsampled for clean anti-aliased edges.
 import math, sys, os
@@ -161,6 +161,72 @@ def cross():
     save(img, "IconX.png", 128)
 
 
-for f in (check, cross, chop, stir, plate, swipe, circle, ring, rounded, chevron, board_arrow):
-    f()
+# ---- Flip: a plate tossed up off a spoon, curved arrow going up ----
+def flip():
+    img, d = canvas(256)
+    # tilted plate up top
+    plate = Image.new("RGBA", img.size, (255, 255, 255, 0))
+    pd = ImageDraw.Draw(plate)
+    pd.ellipse(P([(70, 30), (226, 92)]), fill=W)
+    pd.ellipse(P([(96, 42), (200, 80)]), fill=(0, 0, 0, 0))
+    plate = plate.rotate(-14, center=(148 * SS, 61 * SS), resample=Image.BICUBIC)
+    img.alpha_composite(plate)
+    d = ImageDraw.Draw(img)
+    # spoon at the bottom left, bowl up
+    thick_line(d, (20, 236), (86, 176), 16)
+    d.ellipse(P([(74, 140), (132, 184)]), fill=W)
+    # arrow curving up from the spoon toward the plate (clockwise in image space)
+    cx, cy, r = 150, 160, 82
+    start, end = 196, 268
+    d.arc(P([(cx - r, cy - r), (cx + r, cy + r)]), start, end, fill=W, width=14 * SS)
+    e = math.radians(end)
+    ex, ey = cx + r * math.cos(e), cy + r * math.sin(e)
+    tan = (-math.sin(e), math.cos(e))
+    nrm = (math.cos(e), math.sin(e))
+    L, H = 36, 22
+    d.polygon(P([(ex + tan[0] * L, ey + tan[1] * L),
+                 (ex + nrm[0] * H, ey + nrm[1] * H),
+                 (ex - nrm[0] * H, ey - nrm[1] * H)]), fill=W)
+    save(img, "IconFlip.png", 256)
+
+
+# ---- Smack: a knife swinging into a flying plate, with an impact burst ----
+def smack():
+    img, d = canvas(256)
+    cx, cy = 168, 92
+    # impact burst behind the plate
+    for i in range(8):
+        a = math.radians(i * 45 + 22)
+        thick_line(d, (cx + 58 * math.cos(a), cy + 58 * math.sin(a)), (cx + 84 * math.cos(a), cy + 84 * math.sin(a)), 12)
+    d.ellipse(P([(cx - 48, cy - 26), (cx + 48, cy + 26)]), fill=W)
+    d.ellipse(P([(cx - 30, cy - 14), (cx + 30, cy + 14)]), fill=(0, 0, 0, 0))
+    # knife swinging up from the bottom left, blade toward the plate
+    knife = [(40, 214), (120, 132), (134, 134), (132, 148), (56, 228)]
+    d.polygon(P(knife), fill=W)
+    thick_line(d, (36, 220), (8, 248), 22)
+    # swing lines
+    for off in (0, 26):
+        d.arc(P([(-60 + off, 60 + off), (150 + off, 270 + off)]), 290, 340, fill=W, width=8 * SS)
+    save(img, "IconSmack.png", 256)
+
+
+# ---- Flick: a spoon flicking a splash of soup up and out ----
+def flick():
+    img, d = canvas(256)
+    # pot at the bottom: a bowl with the spoon handle resting in it
+    d.chord(P([(8, 150), (148, 250)]), 0, 180, fill=W)
+    # spoon tilted up out of the pot
+    thick_line(d, (60, 200), (112, 150), 16)
+    d.ellipse(P([(100, 112), (156, 160)]), fill=W)
+    # droplets flying up and right along an arc
+    for x, y, r in ((170, 92, 18), (204, 56, 14), (232, 30, 10), (150, 70, 10)):
+        d.ellipse(P([(x - r, y - r * 1.15), (x + r, y + r * 1.15)]), fill=W)
+    save(img, "IconFlick.png", 256)
+
+
+ALL = (check, cross, chop, stir, plate, swipe, circle, ring, rounded, chevron, board_arrow, flip, smack, flick)
+only = set(sys.argv[2:])  # optional: names of the icons to draw, e.g. flip smack flick
+for f in ALL:
+    if not only or f.__name__ in only:
+        f()
 print("ok")

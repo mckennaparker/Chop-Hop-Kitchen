@@ -2,7 +2,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 
 // Test charts without a headset: Space / J = chop, hold K = stir, L = plate,
-// Left / Right arrow = chop swipe that way.
+// Left / Right arrow = chop swipe that way, F = flip, G = smack, H = flick (judged only: nothing moves).
 // Also logs every judgement to the console. Remove from the scene for real play.
 public class DebugKeyboardInput : MonoBehaviour
 {
@@ -35,6 +35,9 @@ public class DebugKeyboardInput : MonoBehaviour
         if (kb.spaceKey.wasPressedThisFrame || kb.jKey.wasPressedThisFrame) Press(ActionType.Chop);
         if (kb.kKey.isPressed) conductor.HoldAction(ActionType.Stir); // stir is a hold note: keep K down for its length
         if (kb.lKey.wasPressedThisFrame) Press(ActionType.Plate);
+        if (kb.fKey.wasPressedThisFrame) Press(ActionType.Flip);
+        if (kb.gKey.wasPressedThisFrame) Press(ActionType.Smack);
+        if (kb.hKey.wasPressedThisFrame) Press(ActionType.Flick);
 
         if (kb.leftArrowKey.wasPressedThisFrame) Press(ActionType.ChopSwipe, SwipeDirection.Left);
         if (kb.rightArrowKey.wasPressedThisFrame) Press(ActionType.ChopSwipe, SwipeDirection.Right);

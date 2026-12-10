@@ -48,6 +48,14 @@ public class SoupBowl : IngredientTarget
     {
         if (liquid)
         {
+            // the bowl's soup takes on the color of the soup poured in (the pot's tint, if it had one)
+            if (soupSurface != null && piece.TryGetComponent(out Renderer blob) && blob.HasPropertyBlock()
+                && soupSurface.TryGetComponent(out Renderer surface))
+            {
+                var block = new MaterialPropertyBlock();
+                blob.GetPropertyBlock(block);
+                surface.SetPropertyBlock(block);
+            }
             Destroy(piece.gameObject);
             fill = Mathf.Min(maxFill, fill + fillPerServing);
             return;

@@ -22,7 +22,7 @@ public class TicketRailVariants : MonoBehaviour
     [SerializeField] int defaultVariant;
     [SerializeField] bool remember = true;
 
-    const string PrefKey = "ChopHop.TicketRailVariant";
+    public const string PrefKey = "ChopHop.TicketRailVariant";
 
     public int Current { get; private set; } = -1;
     public event Action<int> Changed;

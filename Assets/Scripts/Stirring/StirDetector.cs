@@ -34,15 +34,17 @@ public class StirDetector : MonoBehaviour
     [Tooltip("Stirring stops this many seconds after the tip stops moving at stirring speed.")]
     [SerializeField, Min(0.05f)] float stopWhenStillAfter = 0.25f;
     [Tooltip("How consistently the turns must go one way (0-1) to start stirring. Jitter turns both ways and fails this.")]
-    [SerializeField, Range(0f, 1f)] float minConsistency = 0.75f;
+    [SerializeField, Range(0f, 1f)] float minConsistency = 0.7f;
     [Tooltip("Stirring is judged on the circling done over this many recent seconds.")]
     [SerializeField, Min(0.1f)] float stirWindow = 0.7f;
     [Tooltip("Degrees of circling within the window needed to START stirring (360 = one full lap).")]
-    [SerializeField, Min(1f)] float startDegrees = 110f;
+    [SerializeField, Min(1f)] float startDegrees = 75f;
     [Tooltip("Degrees of circling within the window needed to KEEP stirring (lower than start, so it doesn't flicker).")]
-    [SerializeField, Min(1f)] float keepDegrees = 70f;
+    [SerializeField, Min(1f)] float keepDegrees = 40f;
     [Tooltip("A turn sharper than this between two steps is a reversal (back-and-forth). Before stirring is recognized it wipes the circling so far; once stirring, a single one is ignored (tracking jitter or a snag on the wall), and real back-and-forth stops the stir by not circling.")]
     [SerializeField, Range(90f, 180f)] float reversalAngle = 155f;
+    [Tooltip("A stir in progress only stops after it has fallen short of the keep amount for this long (seconds), so a slow or lopsided lap doesn't cut the stir out for a moment.")]
+    [SerializeField, Min(0f)] float keepGrace = 0.25f;
     [Tooltip("Circling speed (degrees per second) that counts as full-strength stirring for sound, haptics and visuals.")]
     [SerializeField, Min(30f)] float fullSpeed = 400f;
     [Tooltip("The live stir speed (StirRate) is measured over this many recent seconds. Shorter = more immediate, jumpier.")]
@@ -53,6 +55,8 @@ public class StirDetector : MonoBehaviour
     [SerializeField, Min(0f)] float resumeWindow = 0.8f;
     [Tooltip("Longest frame (seconds) the detector counts. A hitch longer than this (e.g. while things spawn) isn't mistaken for the spoon stopping.")]
     [SerializeField, Min(0.01f)] float maxFrameTime = 0.05f;
+    [Tooltip("For this many seconds after an ingredient lands in the pot (or a frame hitch), a stir in progress can't drop out and starting one only needs the keep amount of circling. Landings come with a burst of work (sounds, splashes, the next order's ingredients) and a hand that pauses to watch them; neither should cost the player their stir.")]
+    [SerializeField, Min(0f)] float disturbanceGrace = 0.5f;
 
     [Header("Haptics")]
     [SerializeField] bool haptics = true;
@@ -91,6 +95,9 @@ public class StirDetector : MonoBehaviour
     float clock;         // the detector's own time: like Time.time, but a frame hitch only counts as maxFrameTime
     float lastStirringTime = -10f;
     float circlingSince; // when the circling now in the window began (the stir is reported as starting then)
+    float disturbedUntil = -10f; // see disturbanceGrace
+    float lastKeepTime = -10f;   // last time the circling met the keep amount (see keepGrace)
+    float nextWhyLog;            // diagnostics: when to next explain why a stir isn't starting
     bool hasPrevPoint, hasPrevStep;
 
     public bool IsStirring { get; private set; }
@@ -118,6 +125,7 @@ public class StirDetector : MonoBehaviour
     void OnEnable()
     {
         if (grab != null) grab.selectExited.AddListener(OnReleased);
+        IngredientTarget.AnyLanded += OnAnyLanded;
         if (conductor != null)
         {
             conductor.HoldStarted += OnHoldStarted;
@@ -130,6 +138,7 @@ public class StirDetector : MonoBehaviour
     void OnDisable()
     {
         if (grab != null) grab.selectExited.RemoveListener(OnReleased);
+        IngredientTarget.AnyLanded -= OnAnyLanded;
         if (conductor != null)
         {
             conductor.HoldStarted -= OnHoldStarted;
@@ -143,9 +152,30 @@ public class StirDetector : MonoBehaviour
     void OnReleased(SelectExitEventArgs args) => ResetMotion();
     void OnSongStarted() => HeldNote = null;
 
+    // something landed in the soup: hold the stir steady through the moment
+    void OnAnyLanded(IngredientTarget target, bool liquid)
+    {
+        if (target is not PotContents) return;
+        Disturbed("an ingredient landed in the pot");
+    }
+
+    void Disturbed(string why)
+    {
+        bool fresh = clock >= disturbedUntil;
+        disturbedUntil = clock + disturbanceGrace;
+        if (showDebugLogs && fresh && (IsStirring || IsInPot)) Debug.Log($"[Stir] {Stamp} {why}: holding the stir steady for {disturbanceGrace:F2}s", this);
+    }
+
     void Update()
     {
         clock += Mathf.Min(Time.deltaTime, maxFrameTime);
+        if (Time.unscaledDeltaTime > maxFrameTime && IsGrabbed)
+        {
+            // a hitch: the tip jumped a whole hitch's worth in one step. Don't read a turn (or a fake reversal,
+            // which would wipe the circling so far) across it; start the path fresh from here.
+            hasPrevPoint = hasPrevStep = false;
+            Disturbed($"long frame ({Time.unscaledDeltaTime * 1000f:F0}ms)");
+        }
         if ((pot == null && stirZone == null) || stirPoint == null || !IsGrabbed)
         {
             ResetMotion();
@@ -173,10 +203,19 @@ public class StirDetector : MonoBehaviour
         bool insideOrGrace = IsInPot || clock - lastInsideTime <= exitGraceTime;
         float circling = Mathf.Abs(windowDegrees);
         float consistency = windowAbsDegrees > 0f ? circling / windowAbsDegrees : 0f;
-        bool resuming = clock - lastStirringTime <= resumeWindow; // just stopped: picking back up is easier
+        bool disturbed = clock < disturbedUntil;
+        // just stopped, or something just landed: picking back up is easier
+        bool resuming = clock - lastStirringTime <= resumeWindow || disturbed;
         bool starts = circling >= (resuming ? keepDegrees : startDegrees) && consistency >= minConsistency;
-        bool keeps = circling >= keepDegrees;
-        bool stir = insideOrGrace && moving && (IsStirring ? keeps : starts);
+        if (circling >= keepDegrees) lastKeepTime = clock;
+        // a lap that comes up a little short (slow, lopsided) doesn't drop the stir straight away
+        bool keeps = clock - lastKeepTime <= keepGrace;
+        bool stir = insideOrGrace && ((moving && (IsStirring ? keeps : starts)) || (IsStirring && disturbed));
+        if (showDebugLogs && !stir && IsInPot && moving && clock >= nextWhyLog && circling > 0f)
+        {
+            nextWhyLog = clock + 0.3f;
+            Debug.Log($"[Stir] {Stamp} not stirring yet: {circling:F0} of {(resuming ? keepDegrees : startDegrees):F0} degrees of circling, {consistency:P0} one way (needs {minConsistency:P0})" + (disturbed ? ", just after a landing" : ""), this);
+        }
         if (showDebugLogs && IsStirring && !stir)
             Debug.Log($"[Stir] {Stamp} stopped: " + (!insideOrGrace ? "the tip left the pot"
                 : !moving ? $"the tip stopped moving (slower than {minimumTipSpeed:F2} m/s for {stopWhenStillAfter:F2}s)"
@@ -185,7 +224,9 @@ public class StirDetector : MonoBehaviour
             Debug.Log($"[Stir] {Stamp} long frame while stirring", this);
         SetStirring(stir);
 
-        liveRate = IsStirring ? RecentDegrees(rateWindow) / rateWindow : 0f;
+        float rate = IsStirring ? RecentDegrees(rateWindow) / rateWindow : 0f;
+        // held through a disturbance: keep the soup swirling and the stir humming at the speed it had
+        liveRate = IsStirring && disturbed && Mathf.Abs(rate) < Mathf.Abs(liveRate) ? liveRate : rate;
 
         if (IsStirring)
         {
@@ -240,7 +281,8 @@ public class StirDetector : MonoBehaviour
 
         if (Mathf.Abs(turn) >= reversalAngle)
         {
-            if (IsStirring) return; // one odd step mid-stir: ignore it rather than dropping the stir
+            // one odd step mid-stir (or just after one, or as pieces land): ignore it rather than losing the stir
+            if (IsStirring || clock - lastStirringTime <= resumeWindow || clock < disturbedUntil) return;
             // back-and-forth: whatever circling came before doesn't count
             ClearWindow();
             if (showDebugLogs) Debug.Log("StirDetector: reversal, circling reset.", this);

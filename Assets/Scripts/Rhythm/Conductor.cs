@@ -31,7 +31,7 @@ public class Conductor : MonoBehaviour
 
     [Header("Judging")]
     [SerializeField] double tolerance = 0.1;      // seconds allowed on either side of a note's time
-    [SerializeField] double perfectWindow = 0.035; // hits this close to the beat count as Perfect
+    [SerializeField] double perfectWindow = 0.05;  // hits this close to the beat count as Perfect
     [Header("Swipes")]
     [Tooltip("A swipe counts whenever the player does it: from the moment the order's earlier steps (its chops) are all done, through the next order's chopping, until the next order's own swipe is due. Off = only within Swipe Early / Late Beats of its beat.")]
     [SerializeField] bool swipeAnytime = true;
@@ -43,6 +43,12 @@ public class Conductor : MonoBehaviour
     [SerializeField] double swipeClearance = 0.4;
     [Tooltip("Swipes this close to the beat count as Perfect; anything else in the window is Good.")]
     [SerializeField] double swipePerfectWindow = 0.05;
+
+    [Header("Finishers (flip, smack, flick)")]
+    [Tooltip("Seconds allowed on either side of a finishing move: they're whole-arm gestures, harder to time to the frame than a chop.")]
+    [SerializeField] double finisherTolerance = 0.2;
+    [Tooltip("Finishers this close to the beat count as Perfect.")]
+    [SerializeField] double finisherPerfectWindow = 0.07;
 
     [Header("Hold notes (stir)")]
     [Tooltip("A hold note opens this many seconds before its start: already doing the action then counts as starting on time.")]
@@ -70,12 +76,19 @@ public class Conductor : MonoBehaviour
     public double SongBeat => SongTime / Song.SecondsPerBeat;
     public double VisualBeat => VisualTime / Song.SecondsPerBeat;
     public bool IsPlaying { get; private set; }
+    public TextAsset ChartFile => chartFile;
+    public AudioClip Music => music;
+
+    [Tooltip("Seconds after the music ends (and every order is done) before the song counts as over.")]
+    [SerializeField] double endPadding = 1.5;
 
     public event Action SongStarted;           // fired by PlaySong, after progress is reset
+    public event Action SongEnded;             // the music has finished and every order is done (or StopSong)
     public event Action<Note, double> NoteHit; // note, delta in seconds (+ = late)
     public event Action<Note> NoteMissed;
     public event Action<Note> HoldStarted;     // a hold note was begun in time; NoteHit/NoteMissed follow when it ends
     public event Action<Ticket> TicketQueued, TicketActivated, TicketFinished;
+    public event Action<ActionType, bool> ActionPerformed; // every tap/swipe action the player does, and whether it hit a note
 
     AudioSource source;
     AudioSource sfxSource; // separate from the music source so Stop()/clip swaps never cut effects
@@ -128,6 +141,46 @@ public class Conductor : MonoBehaviour
         UpdateHolds();
         ExpireMissedNotes();
         FinishTickets();
+        CheckSongEnd();
+    }
+
+    // over once the music has played out and the last order is done
+    void CheckSongEnd()
+    {
+        if (nextTicketToFinish < Song.tickets.Count) return;
+        double musicEnd = music != null ? music.length : 0.0;
+        double lastOrder = Song.tickets.Count > 0 ? Song.tickets[^1].endTime + finishLeewayBeats * Song.SecondsPerBeat : 0.0;
+        if (SongTime < Math.Max(musicEnd, lastOrder) + endPadding) return;
+        StopSong();
+    }
+
+    // stops the song where it is (the music too) and fires SongEnded
+    public void StopSong()
+    {
+        if (!IsPlaying) return;
+        IsPlaying = false;
+        source.Stop();
+        SongEnded?.Invoke();
+    }
+
+    // Swaps in another chart (and its music) for the next PlaySong, e.g. from the song select menu.
+    // Returns false (and keeps the current song) if the chart can't be used.
+    public bool LoadSong(TextAsset chart, AudioClip clip)
+    {
+        Song loaded = ChartLoader.Load(chart);
+        if (loaded == null) return false;
+
+        if (IsPlaying)
+        {
+            IsPlaying = false;
+            source.Stop();
+        }
+        chartFile = chart;
+        music = clip;
+        Song = loaded;
+        SetHitWindows();
+        enabled = true;
+        return true;
     }
 
     // dspTime only advances once per audio buffer (~10-20 ms steps), which makes scrolling stutter.
@@ -228,13 +281,15 @@ public class Conductor : MonoBehaviour
             if (note.IsSwipe && swipeAnytime && !EarlierStepsJudged(note)) continue; // still chopping
 
             Judge(note, true, delta, PerfectWindow(note));
+            ActionPerformed?.Invoke(type, true);
             return true;
         }
 
+        ActionPerformed?.Invoke(type, false);
         return false;
     }
 
-    double PerfectWindow(Note note) => note.IsSwipe ? swipePerfectWindow : perfectWindow;
+    double PerfectWindow(Note note) => note.IsSwipe ? swipePerfectWindow : note.type.IsFinisher() ? finisherPerfectWindow : perfectWindow;
     double maxEarlyWindow; // the widest early window of any note
 
     // how early / late each tap note can be hit: `tolerance` either side, swipes much wider (see swipeEarlyBeats)
@@ -249,7 +304,8 @@ public class Conductor : MonoBehaviour
             for (int i = 0; i < ticket.notes.Count; i++)
             {
                 Note note = ticket.notes[i];
-                note.earlyWindow = note.lateWindow = tolerance;
+                note.earlyWindow = note.lateWindow = note.type.IsFinisher() ? Math.Max(tolerance, finisherTolerance) : tolerance;
+                maxEarlyWindow = Math.Max(maxEarlyWindow, note.earlyWindow);
                 if (!note.IsSwipe) continue;
 
                 double previous = i > 0 ? ticket.notes[i - 1].time : double.MinValue;
@@ -324,6 +380,23 @@ public class Conductor : MonoBehaviour
 
     // latest song time a tap note can still be hit
     public double LatestHitTime(Note note) => note.time + note.lateWindow;
+
+    // the tap note's hit window is open right now
+    public bool InWindow(Note note) =>
+        note != null && !note.judged && SongTime >= note.time - note.earlyWindow && SongTime <= note.time + note.lateWindow;
+
+    // the earliest unjudged tap note of this type whose hit window is open right now, or null
+    public Note DueNote(ActionType type)
+    {
+        if (!IsPlaying) return null;
+        for (int i = firstPending; i < Song.notes.Count; i++)
+        {
+            Note note = Song.notes[i];
+            if (note.time - SongTime > maxEarlyWindow) break;
+            if (note.type == type && !note.IsHold && InWindow(note)) return note;
+        }
+        return null;
+    }
 
     void PlayActionSound(ActionType type)
     {
@@ -553,6 +626,8 @@ public class Conductor : MonoBehaviour
         swipeLateBeats = Math.Max(0.0, swipeLateBeats);
         swipeClearance = Math.Max(0.0, swipeClearance);
         swipePerfectWindow = Math.Max(0.0, swipePerfectWindow);
+        finisherTolerance = Math.Max(0.0, finisherTolerance);
+        finisherPerfectWindow = Math.Clamp(finisherPerfectWindow, 0.0, Math.Max(finisherTolerance, tolerance));
         holdStartWindow = Math.Max(0.0, holdStartWindow);
         holdPerfectCoverage = Mathf.Max(holdPerfectCoverage, holdMinCoverage);
         holdPerfectWindow = Math.Clamp(holdPerfectWindow, 0.0, holdStartWindow);

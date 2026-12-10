@@ -111,7 +111,7 @@ public static class ChartLoader
 
             ticket.FindFinish();
             if (ticket.serve == ServeKind.None && warnedRecipes.Add(recipe.name))
-                Debug.LogWarning($"{file.name}: recipe '{recipe.name}' should end with a stir (pot recipe) or a chop swipe to the right (plated recipe); its orders won't be served");
+                Debug.LogWarning($"{file.name}: recipe '{recipe.name}' should end with a flick (soup recipe) or a smack (plated recipe); its orders won't be served");
 
             song.tickets.Add(ticket);
             song.notes.AddRange(ticket.notes);

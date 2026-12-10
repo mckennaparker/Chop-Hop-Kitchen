@@ -13,6 +13,8 @@ using UnityEngine.UI;
 //                   step grows as it reaches the line.
 //   B "Now Card"  — a horizontal track (steps slide left into a hit ring) next to a big card that shows the
 //                   next action, where it goes, and a ring that fills up as it comes due.
+//   C "Combo"     — A's vertical lane with B's Now card beside it, level with the hit line: the lane shows
+//                   what's coming, the card shouts what to do next. The default.
 //
 // Menu: Chop Hop > UI > Build Everything (or the numbered steps individually).
 public static class TicketRailBuilder
@@ -21,6 +23,8 @@ public static class TicketRailBuilder
     const string PrefabDir = "Assets/Prefabs/UI";
     const string VariantAName = "TicketRail A (Big Lane)";
     const string VariantBName = "TicketRail B (Now Card)";
+    const string VariantCName = "TicketRail C (Combo)";
+    const int DefaultVariant = 2; // C
     const string OriginalName = "TicketRail (original)";
 
     static readonly Color Paper = new(0.99f, 0.97f, 0.92f);
@@ -114,7 +118,7 @@ public static class TicketRailBuilder
 
     // ---------------------------------------------------------------- prefabs
 
-    [MenuItem("Chop Hop/UI/2. Build Ticket Prefabs (A + B)")]
+    [MenuItem("Chop Hop/UI/2. Build Ticket Prefabs (A + B + C)")]
     public static void BuildPrefabs()
     {
         LoadShared();
@@ -126,8 +130,73 @@ public static class TicketRailBuilder
         StepView stepB = SavePrefab(BuildStepB(), "Step_B").GetComponent<StepView>();
         SavePrefab(BuildTicketA(chipA, stepA, beatLine), "Ticket_A");
         SavePrefab(BuildTicketB(chipB, stepB, beatLine), "Ticket_B");
+        SavePrefab(BuildTicketC(chipA, stepA, beatLine), "Ticket_C");
         AssetDatabase.SaveAssets();
     }
+
+    // just C, into a scene already set up with A and B (leaves A, B and the options panel as they are)
+    [MenuItem("Chop Hop/UI/4. Add Ticket UI C (Combo) to Scene")]
+    public static void AddVariantC()
+    {
+        LoadShared();
+        Image beatLine = AssetDatabase.LoadAssetAtPath<GameObject>($"{PrefabDir}/BeatLine.prefab").GetComponent<Image>();
+        Image chipA = AssetDatabase.LoadAssetAtPath<GameObject>($"{PrefabDir}/IconChip_A.prefab").GetComponent<Image>();
+        StepView stepA = AssetDatabase.LoadAssetAtPath<GameObject>($"{PrefabDir}/Step_A.prefab").GetComponent<StepView>();
+        SavePrefab(BuildTicketC(chipA, stepA, beatLine), "Ticket_C");
+        AssetDatabase.SaveAssets();
+
+        GameObject original = FindInactive(OriginalName);
+        var variants = Object.FindFirstObjectByType<TicketRailVariants>(FindObjectsInactive.Include);
+        if (original == null || variants == null)
+        {
+            Debug.LogError("TicketRailBuilder: run 'Build Everything' first (no original rail or TicketRailVariants in the scene).");
+            return;
+        }
+
+        GameObject old = FindInactive(VariantCName);
+        if (old) Undo.DestroyObjectImmediate(old);
+        GameObject c = MakeVariantC(original);
+
+        var so = new SerializedObject(variants);
+        SerializedProperty list = so.FindProperty("variants");
+        int index = -1;
+        for (int i = 0; i < list.arraySize; i++)
+            if (list.GetArrayElementAtIndex(i).FindPropertyRelative("name").stringValue == "C") index = i;
+        if (index < 0) { index = list.arraySize; list.arraySize++; }
+        SetVariant(list.GetArrayElementAtIndex(index), "C", "Combo", c);
+        so.FindProperty("defaultVariant").intValue = index;
+        so.ApplyModifiedPropertiesWithoutUndo();
+        ShowOnly(variants, index);
+
+        EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
+        EditorSceneManager.SaveOpenScenes();
+        Debug.Log("TicketRailBuilder: ticket UI C (Combo) added and made the default.");
+    }
+
+    // shows one variant in the scene and makes it the one the game starts with (the remembered choice too)
+    static void ShowOnly(TicketRailVariants variants, int index)
+    {
+        SerializedProperty list = new SerializedObject(variants).FindProperty("variants");
+        for (int i = 0; i < list.arraySize; i++)
+        {
+            var root = list.GetArrayElementAtIndex(i).FindPropertyRelative("root").objectReferenceValue as GameObject;
+            if (root) root.SetActive(i == index);
+        }
+        PlayerPrefs.SetInt(TicketRailVariants.PrefKey, index);
+        PlayerPrefs.Save();
+        TMP_Text label = new SerializedObject(variants).FindProperty("label").objectReferenceValue as TMP_Text;
+        if (label)
+        {
+            SerializedProperty v = list.GetArrayElementAtIndex(index);
+            label.text = $"Ticket UI: {v.FindPropertyRelative("name").stringValue} ({v.FindPropertyRelative("description").stringValue})";
+            EditorUtility.SetDirty(label);
+        }
+    }
+
+    static GameObject MakeVariantC(GameObject original) =>
+        // the active ticket is wider (card + lane), so the queue starts further out
+        MakeVariant(original, VariantCName, "Ticket_C",
+            active: new Vector2(0, -20), queue: new[] { 590f, 930f, 1270f }, spawn: 1610, score: -780, width: 3400);
 
     static GameObject SavePrefab(GameObject go, string name)
     {
@@ -346,37 +415,13 @@ public static class TicketRailBuilder
         TicketParts p = BuildTicketShell("Ticket_B", new Vector2(320, 236), header, 38, 58);
 
         // Now card on the left: caption, a ring that fills as the step comes due, the action badge, label, hint
-        Image card = Img("NowCard", p.root, rounded, new Color(0.93f, 0.90f, 0.83f), sliced: true);
-        card.pixelsPerUnitMultiplier = 1.6f;
-        RectTransform c = card.rectTransform;
+        NowCardParts card = BuildNowCard(p.root);
+        RectTransform c = card.rect;
         c.anchorMin = new Vector2(0, 0);
         c.anchorMax = new Vector2(0, 1);
         c.pivot = new Vector2(0, 0.5f);
         c.offsetMin = new Vector2(pad, pad);
         c.offsetMax = new Vector2(pad + cardWidth, -header - 6);
-        Vector2 top = new(0.5f, 1);
-        TMP_Text caption = Txt("Caption", c, "NEXT", 40, Ink, TextAlignmentOptions.Center, FontStyles.Bold);
-        Place(caption.rectTransform, new Vector2(0, 1), new Vector2(1, 1), top, new Vector2(0, -6), new Vector2(0, 46));
-        RectTransform iconArea = Rect("Icon", c);
-        Place(iconArea, top, top, top, new Vector2(0, -56), new Vector2(178, 178));
-        Image ringBg = Img("RingBg", iconArea, ring, new Color(0, 0, 0, 0.1f));
-        Stretch(ringBg.rectTransform, 0);
-        Image ringFill = Img("Ring", iconArea, ring, Color.white);
-        Stretch(ringFill.rectTransform, 0);
-        ringFill.type = Image.Type.Filled;
-        ringFill.fillMethod = Image.FillMethod.Radial360;
-        ringFill.fillOrigin = (int)Image.Origin360.Top;
-        ringFill.fillClockwise = true;
-        Image nowBadge = Img("Badge", iconArea, circle, Color.white);
-        Place(nowBadge.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(138, 138));
-        Image nowGlyph = Img("Glyph", nowBadge.transform, null, Color.white);
-        Stretch(nowGlyph.rectTransform, 22);
-        TMP_Text nowLabel = Txt("Label", c, "CHOP", 40, Ink, TextAlignmentOptions.Center, FontStyles.Bold);
-        Place(nowLabel.rectTransform, new Vector2(0, 1), new Vector2(1, 1), top, new Vector2(0, -238), new Vector2(0, 46));
-        TMP_Text nowHint = Txt("Hint", c, "To plate", 26, Muted, TextAlignmentOptions.Center, FontStyles.Italic);
-        Place(nowHint.rectTransform, new Vector2(0, 1), new Vector2(1, 1), top, new Vector2(0, -282), new Vector2(0, 32));
-        card.gameObject.SetActive(false);
-
         // track on the right: steps slide left into a hit ring next to the card
         Image track = Img("LaneBody", p.root, rounded, new Color(0, 0, 0, 0.05f), sliced: true);
         track.pixelsPerUnitMultiplier = 1.6f;
@@ -400,14 +445,7 @@ public static class TicketRailBuilder
 
         var so = new SerializedObject(p.view);
         WireShell(so, p, chip, lane, beatLines, steps, hitLine.rectTransform, beatLine, step);
-        so.FindProperty("nowCard").objectReferenceValue = card.gameObject;
-        so.FindProperty("nowBadge").objectReferenceValue = nowBadge;
-        so.FindProperty("nowGlyph").objectReferenceValue = nowGlyph;
-        so.FindProperty("nowLabel").objectReferenceValue = nowLabel;
-        so.FindProperty("nowHint").objectReferenceValue = nowHint;
-        so.FindProperty("nowRing").objectReferenceValue = ringFill;
-        so.FindProperty("nowCaption").objectReferenceValue = caption;
-        so.FindProperty("nowLeadBeats").floatValue = 2;
+        WireNowCard(so, card);
         so.FindProperty("axis").enumValueIndex = (int)TicketView.LaneAxis.Horizontal;
         so.FindProperty("hitLineY").floatValue = 70;
         so.FindProperty("unitsPerSecond").floatValue = 320;
@@ -416,6 +454,116 @@ public static class TicketRailBuilder
         so.FindProperty("holdTailWidth").floatValue = 44;
         so.FindProperty("compactSize").vector2Value = new Vector2(320, 236);
         so.FindProperty("activeSize").vector2Value = new Vector2(920, 450);
+        so.ApplyModifiedPropertiesWithoutUndo();
+        return p.root.gameObject;
+    }
+
+    class NowCardParts
+    {
+        public RectTransform rect;
+        public Image badge, glyph, ring;
+        public TMP_Text caption, label, hint;
+    }
+
+    // the big "do this next" card (B and C): caption, a ring that fills as the step comes due, the action badge,
+    // label and hint, laid out from its top. The caller places `rect`. Starts hidden (the ticket shows it when active).
+    static NowCardParts BuildNowCard(Transform parent)
+    {
+        var parts = new NowCardParts();
+        Image card = Img("NowCard", parent, rounded, new Color(0.93f, 0.90f, 0.83f), sliced: true);
+        card.pixelsPerUnitMultiplier = 1.6f;
+        RectTransform c = card.rectTransform;
+        parts.rect = c;
+        Vector2 top = new(0.5f, 1);
+        parts.caption = Txt("Caption", c, "NEXT", 40, Ink, TextAlignmentOptions.Center, FontStyles.Bold);
+        Place(parts.caption.rectTransform, new Vector2(0, 1), new Vector2(1, 1), top, new Vector2(0, -6), new Vector2(0, 46));
+        RectTransform iconArea = Rect("Icon", c);
+        Place(iconArea, top, top, top, new Vector2(0, -56), new Vector2(178, 178));
+        Image ringBg = Img("RingBg", iconArea, ring, new Color(0, 0, 0, 0.1f));
+        Stretch(ringBg.rectTransform, 0);
+        Image ringFill = Img("Ring", iconArea, ring, Color.white);
+        Stretch(ringFill.rectTransform, 0);
+        ringFill.type = Image.Type.Filled;
+        ringFill.fillMethod = Image.FillMethod.Radial360;
+        ringFill.fillOrigin = (int)Image.Origin360.Top;
+        ringFill.fillClockwise = true;
+        Image nowBadge = Img("Badge", iconArea, circle, Color.white);
+        Place(nowBadge.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(138, 138));
+        Image nowGlyph = Img("Glyph", nowBadge.transform, null, Color.white);
+        Stretch(nowGlyph.rectTransform, 22);
+        TMP_Text nowLabel = Txt("Label", c, "CHOP", 40, Ink, TextAlignmentOptions.Center, FontStyles.Bold);
+        Place(nowLabel.rectTransform, new Vector2(0, 1), new Vector2(1, 1), top, new Vector2(0, -238), new Vector2(0, 46));
+        TMP_Text nowHint = Txt("Hint", c, "To plate", 26, Muted, TextAlignmentOptions.Center, FontStyles.Italic);
+        Place(nowHint.rectTransform, new Vector2(0, 1), new Vector2(1, 1), top, new Vector2(0, -282), new Vector2(0, 32));
+        parts.ring = ringFill;
+        parts.badge = nowBadge;
+        parts.glyph = nowGlyph;
+        parts.label = nowLabel;
+        parts.hint = nowHint;
+        card.gameObject.SetActive(false);
+        return parts;
+    }
+
+    static void WireNowCard(SerializedObject so, NowCardParts card)
+    {
+        so.FindProperty("nowCard").objectReferenceValue = card.rect.gameObject;
+        so.FindProperty("nowBadge").objectReferenceValue = card.badge;
+        so.FindProperty("nowGlyph").objectReferenceValue = card.glyph;
+        so.FindProperty("nowLabel").objectReferenceValue = card.label;
+        so.FindProperty("nowHint").objectReferenceValue = card.hint;
+        so.FindProperty("nowRing").objectReferenceValue = card.ring;
+        so.FindProperty("nowCaption").objectReferenceValue = card.caption;
+        so.FindProperty("nowLeadBeats").floatValue = 2;
+    }
+
+    // C: A's vertical lane on the right, the Now card on the left with its badge level with the hit line, so
+    // the eye goes from the step reaching the line straight across to the big "do this now" card
+    static GameObject BuildTicketC(Image chip, StepView step, Image beatLine)
+    {
+        const float header = 92, pad = 14, cardWidth = 300, cardHeight = 340, laneWidth = 440, height = 760;
+        const float laneBottom = 12, badgeFromCardTop = 56 + 178 / 2f; // see BuildNowCard
+        TicketParts p = BuildTicketShell("Ticket_C", new Vector2(340, 250), header, 40, 64);
+
+        NowCardParts card = BuildNowCard(p.root);
+        RectTransform c = card.rect;
+        c.anchorMin = c.anchorMax = new Vector2(0, 0);
+        c.pivot = new Vector2(0, 0);
+        c.anchoredPosition = new Vector2(pad, pad);
+        c.sizeDelta = new Vector2(cardWidth, cardHeight);
+
+        RectTransform lane = Rect("LaneBody", p.root);
+        lane.anchorMin = new Vector2(0, 0);
+        lane.anchorMax = new Vector2(1, 1);
+        lane.pivot = new Vector2(0.5f, 0.5f);
+        lane.offsetMin = new Vector2(pad * 2 + cardWidth, laneBottom);
+        lane.offsetMax = new Vector2(-pad, -header);
+        lane.gameObject.AddComponent<RectMask2D>();
+        Image laneBg = Img("LaneBg", lane, rounded, new Color(0, 0, 0, 0.04f), sliced: true);
+        laneBg.pixelsPerUnitMultiplier = 1.6f;
+        Stretch(laneBg.rectTransform, 0);
+        RectTransform beatLines = Rect("BeatLines", lane);
+        Image hitLine = Img("HitLine", lane, null, Ink);
+        hitLine.rectTransform.sizeDelta = new Vector2(0, 8);
+        Image glow = Img("HitZone", hitLine.transform, rounded, Glow, sliced: true);
+        glow.pixelsPerUnitMultiplier = 2f;
+        Place(glow.rectTransform, new Vector2(0, 0.5f), new Vector2(1, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-12, 84));
+        glow.transform.SetAsFirstSibling();
+        RectTransform steps = Rect("Steps", lane);
+        lane.gameObject.SetActive(false);
+        p.stamp.transform.SetAsLastSibling();
+
+        var so = new SerializedObject(p.view);
+        WireShell(so, p, chip, lane, beatLines, steps, hitLine.rectTransform, beatLine, step);
+        WireNowCard(so, card);
+        so.FindProperty("axis").enumValueIndex = (int)TicketView.LaneAxis.Vertical;
+        // the hit line sits level with the middle of the card's badge
+        so.FindProperty("hitLineY").floatValue = pad + cardHeight - badgeFromCardTop - laneBottom;
+        so.FindProperty("unitsPerSecond").floatValue = 290;
+        so.FindProperty("nextStepScale").floatValue = 1.2f;
+        so.FindProperty("emphasisBeats").floatValue = 0.5f;
+        so.FindProperty("holdTailWidth").floatValue = 44;
+        so.FindProperty("compactSize").vector2Value = new Vector2(340, 250);
+        so.FindProperty("activeSize").vector2Value = new Vector2(pad * 3 + cardWidth + laneWidth, height);
         so.ApplyModifiedPropertiesWithoutUndo();
         return p.root.gameObject;
     }
@@ -466,7 +614,7 @@ public static class TicketRailBuilder
         }
         original.SetActive(false);
 
-        foreach (string name in new[] { VariantAName, VariantBName })
+        foreach (string name in new[] { VariantAName, VariantBName, VariantCName })
         {
             GameObject old = FindInactive(name);
             if (old) Undo.DestroyObjectImmediate(old);
@@ -476,6 +624,7 @@ public static class TicketRailBuilder
             active: new Vector2(0, -20), queue: new[] { 400f, 740f, 1080f }, spawn: 1420, score: -600, width: 2800);
         GameObject b = MakeVariant(original, VariantBName, "Ticket_B",
             active: new Vector2(0, -20), queue: new[] { 650f, 985f }, spawn: 1400, score: -730, width: 3000);
+        GameObject c = MakeVariantC(original);
 
         // the switch, and a button for it in the options panel
         GameObject switchGo = FindInactive("TicketRailVariants");
@@ -490,13 +639,14 @@ public static class TicketRailBuilder
 
         var so = new SerializedObject(variants);
         SerializedProperty list = so.FindProperty("variants");
-        list.arraySize = 2;
+        list.arraySize = 3;
         SetVariant(list.GetArrayElementAtIndex(0), "A", "Big Lane", a);
         SetVariant(list.GetArrayElementAtIndex(1), "B", "Now Card", b);
+        SetVariant(list.GetArrayElementAtIndex(2), "C", "Combo", c);
         so.FindProperty("label").objectReferenceValue = buttonLabel;
+        so.FindProperty("defaultVariant").intValue = DefaultVariant;
         so.ApplyModifiedPropertiesWithoutUndo();
-        if (buttonLabel) buttonLabel.text = "Ticket UI: A (Big Lane)";
-        b.SetActive(false);
+        ShowOnly(variants, DefaultVariant);
 
         AddGameplayOptions();
         AddSwipeCue();
