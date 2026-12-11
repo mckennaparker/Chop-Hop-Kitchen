@@ -62,8 +62,6 @@ public static class SongMenuBuilder
 
         TMP_Text title = Txt("Title", canvasRect, "Chop Hop Kitchen", 72, Accent, FontStyles.Bold);
         Place(title.rectTransform, new Vector2(0.5f, 1), new Vector2(0, -28), new Vector2(900, 86));
-        TMP_Text subtitle = Txt("Subtitle", canvasRect, "Pick a song and a difficulty", 32, Muted, FontStyles.Italic);
-        Place(subtitle.rectTransform, new Vector2(0.5f, 1), new Vector2(0, -112), new Vector2(900, 40));
 
         // two columns: songs on the left, difficulties on the right
         RectTransform songList = Column(canvasRect, "Songs", -240f);

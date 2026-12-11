@@ -140,7 +140,7 @@ public class SongSelectMenu : MonoBehaviour
         for (int i = 0; i < library.songs.Count; i++)
         {
             SongLibrary.Entry entry = library.songs[i];
-            string text = string.IsNullOrEmpty(entry.artist) ? entry.title : $"{entry.title}\n<size=65%>{entry.artist}</size>";
+            string text = entry.title; // just the song: no artist or description
             int index = i;
             var (button, label) = MakeButton(songList, text, () => SelectSong(index, keepDifficulty: false));
             if (button != null) songButtons.Add((button, label, text));
@@ -185,7 +185,7 @@ public class SongSelectMenu : MonoBehaviour
             var d = difficultyButtons[i];
             Mark(d.label, d.text, i == difficulty, d.color == Color.white ? selectedColor : d.color);
         }
-        if (difficultyDescription != null) difficultyDescription.text = CurrentDifficulty?.description ?? "";
+        if (difficultyDescription != null) difficultyDescription.gameObject.SetActive(false); // the menu only picks; no descriptions
     }
 
     void Mark(TMP_Text label, string text, bool selected, Color color)

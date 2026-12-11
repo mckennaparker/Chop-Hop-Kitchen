@@ -223,6 +223,7 @@ public class CuttingStation : MonoBehaviour
             nextTicket++;
         }
 
+        ClearPassedBoards();
         UpdateMarkers(now, spb);
         UpdateIngredientLines(now, spb);
         UpdateChopGlow(conductor.VisualTime, spb);
@@ -335,7 +336,7 @@ public class CuttingStation : MonoBehaviour
         if (direction == SwipeDirection.Left) along = -along;
         scratchPieces.Sort((a, b) => Vector3.Dot(b.position, along).CompareTo(Vector3.Dot(a.position, along)));
 
-        Color color = GetTicketColor(ticket);
+        Color color = Color.white; // swipe trails are always white
         for (int i = 0; i < scratchPieces.Count; i++)
         {
             if (scratchPieces[i].TryGetComponent(out CutPiece cut)) cut.ticket = ticket; // so the right waiter serves it
@@ -488,6 +489,32 @@ public class CuttingStation : MonoBehaviour
             c.transform.localScale = cuttableScale * Mathf.Max(0.01f, s);
             if (t >= 1f) popping.RemoveAt(i);
         }
+    }
+
+    // an order whose board part is over (every chop and its swipe judged) with nothing sent off, i.e. the swipe
+    // was missed or there is none, clears its ingredients right away instead of leaving them on the board until
+    // the whole order is done
+    void ClearPassedBoards()
+    {
+        scratchTickets.Clear();
+        foreach (var t in ingredientsByTicket.Keys) scratchTickets.Add(t);
+        foreach (var t in cuttablesByTicket.Keys) if (!scratchTickets.Contains(t)) scratchTickets.Add(t);
+        foreach (Ticket t in scratchTickets)
+            if (!clearAt.ContainsKey(t) && BoardPassed(t)) clearAt[t] = Time.time + clearDelay;
+        scratchTickets.Clear();
+    }
+
+    static bool BoardPassed(Ticket ticket)
+    {
+        bool any = false;
+        foreach (Note n in ticket.notes)
+        {
+            if (n.type is not (ActionType.Chop or ActionType.ChopSwipe)) continue;
+            if (!n.judged) return false;
+            if (n.type == ActionType.ChopSwipe && n.result != Judgement.Miss) return false; // swiped off: in flight
+            any = true;
+        }
+        return any;
     }
 
     void UpdateClears()

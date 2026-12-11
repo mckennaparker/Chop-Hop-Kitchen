@@ -52,14 +52,14 @@ MonoBehaviour:
     label: Smack
     station: "Plating \u2192"
     icon: {fileID: 21300000, guid: 1f3f920fe441c054096afd682c136644, type: 3}
-    color: {r: 0.93, g: 0.3, b: 0.45, a: 1}
+    color: {r: 0.82, g: 0.24, b: 0.72, a: 1}
     leftHint: 
     rightHint: 
   - type: 6
     label: Flick
     station: "\u2190 Stove"
     icon: {fileID: 21300000, guid: 958c356aa724d0945b2f0659a994fe84, type: 3}
-    color: {r: 0.2, g: 0.75, b: 0.8, a: 1}
+    color: {r: 0.95, g: 0.52, b: 0.9, a: 1}
     leftHint: 
     rightHint: 
   perfectColor: {r: 1, g: 0.78, b: 0.2, a: 1}
