@@ -8,6 +8,7 @@ using System.Collections.Generic;
 public class Chart
 {
     public double bpm;
+    public double offset; // seconds into the music where beat 0 falls (optional; 0 = the very start)
     public List<Recipe> recipes = new();
     public List<Order> orders = new();
 }

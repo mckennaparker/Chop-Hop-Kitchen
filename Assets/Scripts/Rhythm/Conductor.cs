@@ -148,7 +148,7 @@ public class Conductor : MonoBehaviour
     void CheckSongEnd()
     {
         if (nextTicketToFinish < Song.tickets.Count) return;
-        double musicEnd = music != null ? music.length : 0.0;
+        double musicEnd = music != null ? music.length - Song.offset : 0.0;
         double lastOrder = Song.tickets.Count > 0 ? Song.tickets[^1].endTime + finishLeewayBeats * Song.SecondsPerBeat : 0.0;
         if (SongTime < Math.Max(musicEnd, lastOrder) + endPadding) return;
         StopSong();
@@ -226,13 +226,15 @@ public class Conductor : MonoBehaviour
 
         source.Stop();
         source.clip = music;
+        // song time t is (t + offset) into the music: the chart's beat 0 can fall partway into the clip
+        double clipStart = Math.Max(0.0, startTime + Song.offset);
         if (music != null)
-            source.timeSamples = Math.Clamp((int)(startTime * music.frequency), 0, music.samples - 1);
+            source.timeSamples = Math.Clamp((int)(clipStart * music.frequency), 0, music.samples - 1);
 
-        // the music starts (at startTime into the clip) after the lead-in; dspStart is when song time 0
-        // would have been, so SongTime reads startTime at the moment the audio begins
+        // the music starts (at clipStart into the clip) after the lead-in; dspStart is when song time 0
+        // would have been, so SongTime reads clipStart - offset at the moment the audio begins
         double musicStartDsp = AudioSettings.dspTime + ScheduleBuffer + leadIn;
-        dspStart = musicStartDsp - startTime;
+        dspStart = musicStartDsp - (clipStart - Song.offset);
         source.PlayScheduled(musicStartDsp);
 
         SongTime = VisualTime = Now; // negative for the whole lead-in

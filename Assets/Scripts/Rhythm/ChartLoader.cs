@@ -35,7 +35,7 @@ public static class ChartLoader
         }
 
         double spb = 60.0 / chart.bpm;
-        var song = new Song { bpm = chart.bpm };
+        var song = new Song { bpm = chart.bpm, offset = chart.offset };
         var warnedRecipes = new HashSet<string>(); // recipes already warned about (once each, not per order)
 
         // one ticket per order; its notes are the recipe's steps offset by the order's beat

@@ -29,3 +29,11 @@ MonoBehaviour:
       chart: {fileID: 4900000, guid: 80068d3f937427143bc92d69956232b8, type: 3}
       description: Off-beat chops, Supreme pizzas, longer stirs and no breaks.
       color: {r: 1, g: 0.35, b: 0.3, a: 1}
+  - title: Thunder
+    artist: Imagine Dragons
+    music: {fileID: 8300000, guid: f04dda2137ddd60429196843a165763b, type: 3}
+    difficulties:
+    - name: Normal
+      chart: {fileID: 4900000, guid: b2bc47b213ef4504882b65978eeeb63d, type: 3}
+      description: Soups and burgers on the half-time stomp, smacks on the clap.
+      color: {r: 1, g: 0.78, b: 0.2, a: 1}

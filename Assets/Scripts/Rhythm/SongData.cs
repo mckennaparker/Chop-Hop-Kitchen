@@ -41,6 +41,7 @@ public static class ActionTypeExtensions
 public class Song
 {
     public double bpm;
+    public double offset; // seconds into the music where beat 0 (song time 0) falls
     public List<Note> notes = new();     // every note in the song, sorted by time (used for judging)
     public List<Ticket> tickets = new(); // one per order, sorted by start time (used for visuals)
 
