@@ -76,6 +76,9 @@ public class Conductor : MonoBehaviour
     public double SongBeat => SongTime / Song.SecondsPerBeat;
     public double VisualBeat => VisualTime / Song.SecondsPerBeat;
     public bool IsPlaying { get; private set; }
+    // while set, the song doesn't end on its own even when every order is done (the tutorial adds orders as it
+    // goes and decides itself when it's over). StopSong still ends it.
+    public bool HoldOpen { get; set; }
     public TextAsset ChartFile => chartFile;
     public AudioClip Music => music;
 
@@ -147,6 +150,7 @@ public class Conductor : MonoBehaviour
     // over once the music has played out and the last order is done
     void CheckSongEnd()
     {
+        if (HoldOpen) return;
         if (nextTicketToFinish < Song.tickets.Count) return;
         double musicEnd = music != null ? music.length - Song.offset : 0.0;
         double lastOrder = Song.tickets.Count > 0 ? Song.tickets[^1].endTime + finishLeewayBeats * Song.SecondsPerBeat : 0.0;
@@ -386,6 +390,37 @@ public class Conductor : MonoBehaviour
     // the tap note's hit window is open right now
     public bool InWindow(Note note) =>
         note != null && !note.judged && SongTime >= note.time - note.earlyWindow && SongTime <= note.time + note.lateWindow;
+
+    // Adds an order to the song while it plays (the tutorial adds them as the player learns). It has to start
+    // after the last order ends. Returns its ticket, or null if it couldn't be added.
+    public Ticket AddOrder(Recipe recipe, double beat)
+    {
+        if (Song == null || recipe == null) return null;
+        Ticket ticket = ChartLoader.BuildTicket(recipe, beat, Song.SecondsPerBeat, "AddOrder", null);
+        if (ticket == null) return null;
+
+        var tickets = Song.tickets;
+        if (tickets.Count > 0 && ticket.startTime <= tickets[^1].endTime)
+        {
+            Debug.LogWarning($"Conductor: order '{recipe.name}' at beat {beat} would overlap the last order; not added", this);
+            return null;
+        }
+        ticket.id = tickets.Count + 1;
+        tickets.Add(ticket);
+        Song.notes.AddRange(ticket.notes); // all later than every note already there, so still in time order
+        SetHitWindows();                   // swipe windows depend on the orders around them
+        return ticket;
+    }
+
+    // drops every order (the tutorial starts from an empty song and adds its own)
+    public void ClearOrders()
+    {
+        if (Song == null) return;
+        Song.tickets.Clear();
+        Song.notes.Clear();
+        firstPending = nextTicketToQueue = nextTicketToActivate = nextTicketToFinish = 0;
+        SetHitWindows();
+    }
 
     // the earliest unjudged tap note of this type whose hit window is open right now, or null
     public Note DueNote(ActionType type)

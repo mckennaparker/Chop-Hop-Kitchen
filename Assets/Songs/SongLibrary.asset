@@ -13,6 +13,14 @@ MonoBehaviour:
   m_Name: SongLibrary
   m_EditorClassIdentifier: Assembly-CSharp::SongLibrary
   songs:
+  - title: Tutorial
+    artist: 
+    music: {fileID: 0}
+    difficulties:
+    - name: Learn
+      chart: {fileID: 4900000, guid: c6ff4c274e4361f4db4dc0082f695fdc, type: 3}
+      description: 'Learn every move: do each one 3 times to move on.'
+      color: {r: 0.45, g: 0.8, b: 1, a: 1}
   - title: Pizzatron 3000
     artist: 
     music: {fileID: 8300000, guid: 2aaa6f70c360f7a4288d7523dff6a9bd, type: 3}

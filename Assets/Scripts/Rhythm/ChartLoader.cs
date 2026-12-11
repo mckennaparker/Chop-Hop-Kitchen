@@ -47,71 +47,12 @@ public static class ChartLoader
                 continue;
             }
 
-            var ticket = new Ticket { recipe = recipe };
-            foreach (Step step in recipe.steps)
-            {
-                // IsDefined rejects numeric strings like "7" that TryParse would accept
-                if (!Enum.TryParse(step.action, true, out ActionType type) || !Enum.IsDefined(typeof(ActionType), type))
-                {
-                    Debug.LogError($"{file.name}: unknown action '{step.action}' in recipe '{recipe.name}', skipping step");
-                    continue;
-                }
-
-                double beat = order.beat + step.beat;
-                double length = 0;
-                if (type.IsHold())
-                {
-                    length = step.length;
-                    if (length <= 0)
-                    {
-                        Debug.LogWarning($"{file.name}: '{step.action}' at beat {step.beat} in recipe '{recipe.name}' has no length, using {DefaultHoldBeats} beats");
-                        length = DefaultHoldBeats;
-                    }
-                }
-                else if (step.length > 0)
-                {
-                    Debug.LogWarning($"{file.name}: '{step.action}' in recipe '{recipe.name}' isn't a hold action, ignoring its length");
-                }
-
-                SwipeDirection direction = SwipeDirection.None;
-                if (type.IsSwipe())
-                {
-                    if (!TryParseDirection(step.direction, out direction))
-                    {
-                        Debug.LogError($"{file.name}: '{step.action}' at beat {step.beat} in recipe '{recipe.name}' needs \"direction\": \"left\" or \"right\", skipping step");
-                        continue;
-                    }
-                }
-                else if (!string.IsNullOrEmpty(step.direction))
-                {
-                    Debug.LogWarning($"{file.name}: '{step.action}' in recipe '{recipe.name}' isn't a swipe action, ignoring its direction");
-                }
-
-                double endBeat = beat + length;
-                ticket.notes.Add(new Note
-                {
-                    type = type,
-                    beat = beat, time = beat * spb,
-                    endBeat = endBeat, endTime = endBeat * spb,
-                    direction = direction,
-                    ticket = ticket,
-                });
-            }
-
-            if (ticket.notes.Count == 0)
+            Ticket ticket = BuildTicket(recipe, order.beat, spb, file.name, warnedRecipes);
+            if (ticket == null)
             {
                 Debug.LogWarning($"{file.name}: order at beat {order.beat} ('{recipe.name}') has no valid steps, skipping");
                 continue;
             }
-
-            ticket.notes.Sort(ByTime);
-            ticket.startTime = ticket.notes[0].time;
-            ticket.endTime = 0;
-            foreach (Note n in ticket.notes) ticket.endTime = Math.Max(ticket.endTime, n.endTime); // a hold can outlast later taps
-
-            ticket.FindFinish();
-            if (ticket.serve == ServeKind.None && warnedRecipes.Add(recipe.name))
-                Debug.LogWarning($"{file.name}: recipe '{recipe.name}' should end with a flick (soup recipe) or a smack (plated recipe); its orders won't be served");
 
             song.tickets.Add(ticket);
             song.notes.AddRange(ticket.notes);
@@ -131,6 +72,75 @@ public static class ChartLoader
 
         song.notes.Sort(ByTime);
         return song;
+    }
+
+    // the ticket for one order of `recipe` starting at `orderBeat`, with its notes (null if no step is usable).
+    // Problems are logged against `source`; a recipe is warned about not being servable once per `warnedRecipes`
+    // (null = don't warn). The Conductor's AddOrder uses this too, for orders added while a song plays.
+    public static Ticket BuildTicket(Recipe recipe, double orderBeat, double spb, string source, HashSet<string> warnedRecipes)
+    {
+        var ticket = new Ticket { recipe = recipe };
+        foreach (Step step in recipe.steps)
+        {
+            // IsDefined rejects numeric strings like "7" that TryParse would accept
+            if (!Enum.TryParse(step.action, true, out ActionType type) || !Enum.IsDefined(typeof(ActionType), type))
+            {
+                Debug.LogError($"{source}: unknown action '{step.action}' in recipe '{recipe.name}', skipping step");
+                continue;
+            }
+
+            double beat = orderBeat + step.beat;
+            double length = 0;
+            if (type.IsHold())
+            {
+                length = step.length;
+                if (length <= 0)
+                {
+                    Debug.LogWarning($"{source}: '{step.action}' at beat {step.beat} in recipe '{recipe.name}' has no length, using {DefaultHoldBeats} beats");
+                    length = DefaultHoldBeats;
+                }
+            }
+            else if (step.length > 0)
+            {
+                Debug.LogWarning($"{source}: '{step.action}' in recipe '{recipe.name}' isn't a hold action, ignoring its length");
+            }
+
+            SwipeDirection direction = SwipeDirection.None;
+            if (type.IsSwipe())
+            {
+                if (!TryParseDirection(step.direction, out direction))
+                {
+                    Debug.LogError($"{source}: '{step.action}' at beat {step.beat} in recipe '{recipe.name}' needs \"direction\": \"left\" or \"right\", skipping step");
+                    continue;
+                }
+            }
+            else if (!string.IsNullOrEmpty(step.direction))
+            {
+                Debug.LogWarning($"{source}: '{step.action}' in recipe '{recipe.name}' isn't a swipe action, ignoring its direction");
+            }
+
+            double endBeat = beat + length;
+            ticket.notes.Add(new Note
+            {
+                type = type,
+                beat = beat, time = beat * spb,
+                endBeat = endBeat, endTime = endBeat * spb,
+                direction = direction,
+                ticket = ticket,
+            });
+        }
+
+        if (ticket.notes.Count == 0) return null;
+
+        ticket.notes.Sort(ByTime);
+        ticket.startTime = ticket.notes[0].time;
+        ticket.endTime = 0;
+        foreach (Note n in ticket.notes) ticket.endTime = Math.Max(ticket.endTime, n.endTime); // a hold can outlast later taps
+
+        ticket.FindFinish();
+        if (ticket.serve == ServeKind.None && warnedRecipes != null && warnedRecipes.Add(recipe.name))
+            Debug.LogWarning($"{source}: recipe '{recipe.name}' should end with a flick (soup recipe) or a smack (plated recipe); its orders won't be served");
+        return ticket;
     }
 
     static int ByTime(Note a, Note b) => a.time.CompareTo(b.time);

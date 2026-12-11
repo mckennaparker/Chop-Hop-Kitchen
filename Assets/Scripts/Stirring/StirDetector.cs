@@ -41,6 +41,8 @@ public class StirDetector : MonoBehaviour
     [SerializeField, Min(1f)] float startDegrees = 75f;
     [Tooltip("Degrees of circling within the window needed to KEEP stirring (lower than start, so it doesn't flicker).")]
     [SerializeField, Min(1f)] float keepDegrees = 40f;
+    [Tooltip("A stir also starts as soon as the most recent stretch of circling alone is enough and consistent enough, made of at least this many turns, even if the window still holds the wobble of pushing the spoon into the pot from before it. (The whole window is checked too.)")]
+    [SerializeField, Min(2)] int minStartTurns = 3;
     [Tooltip("A turn sharper than this between two steps is a reversal (back-and-forth). Before stirring is recognized it wipes the circling so far; once stirring, a single one is ignored (tracking jitter or a snag on the wall), and real back-and-forth stops the stir by not circling.")]
     [SerializeField, Range(90f, 180f)] float reversalAngle = 155f;
     [Tooltip("A stir in progress only stops after it has fallen short of the keep amount for this long (seconds), so a slow or lopsided lap doesn't cut the stir out for a moment.")]
@@ -83,7 +85,7 @@ public class StirDetector : MonoBehaviour
 
     [SerializeField] bool showDebugLogs;
 
-    struct Turn { public float time, degrees; }
+    struct Turn { public float time, start, degrees; } // start: when the motion it belongs to began
 
     XRGrabInteractable grab;
     readonly Queue<Turn> turns = new();
@@ -206,7 +208,11 @@ public class StirDetector : MonoBehaviour
         bool disturbed = clock < disturbedUntil;
         // just stopped, or something just landed: picking back up is easier
         bool resuming = clock - lastStirringTime <= resumeWindow || disturbed;
-        bool starts = circling >= (resuming ? keepDegrees : startDegrees) && consistency >= minConsistency;
+        float need = resuming ? keepDegrees : startDegrees;
+        bool starts = circling >= need && consistency >= minConsistency;
+        float recentStart = circlingSince;
+        // the window may still hold the wobble of the spoon going in; the clean circling since then counts on its own
+        if (!starts && !IsStirring) starts = RecentCircling(need, out recentStart);
         if (circling >= keepDegrees) lastKeepTime = clock;
         // a lap that comes up a little short (slow, lopsided) doesn't drop the stir straight away
         bool keeps = clock - lastKeepTime <= keepGrace;
@@ -222,6 +228,7 @@ public class StirDetector : MonoBehaviour
                 : $"only {circling:F0} degrees of circling in the last {stirWindow:F1}s (needs {keepDegrees:F0})"), this);
         if (showDebugLogs && IsStirring && Time.unscaledDeltaTime > maxFrameTime)
             Debug.Log($"[Stir] {Stamp} long frame while stirring", this);
+        if (stir && !IsStirring) circlingSince = Mathf.Max(circlingSince, recentStart); // when the counted circling began
         SetStirring(stir);
 
         float rate = IsStirring ? RecentDegrees(rateWindow) / rateWindow : 0f;
@@ -291,7 +298,7 @@ public class StirDetector : MonoBehaviour
         if (Mathf.Abs(turn) < 0.5f) return; // straight
 
         if (turns.Count == 0) circlingSince = turnStart;
-        turns.Enqueue(new Turn { time = clock, degrees = turn });
+        turns.Enqueue(new Turn { time = clock, start = turnStart, degrees = turn });
         windowDegrees += turn;
         windowAbsDegrees += Mathf.Abs(turn);
 
@@ -308,6 +315,31 @@ public class StirDetector : MonoBehaviour
             windowAbsDegrees -= Mathf.Abs(d);
         }
         if (turns.Count == 0) windowDegrees = windowAbsDegrees = 0f; // clear float drift
+    }
+
+    readonly List<Turn> scratchTurns = new();
+
+    // the newest turns alone: at least minStartTurns of them circling `need` degrees one way, consistently
+    // enough? `since` = when that circling began
+    bool RecentCircling(float need, out float since)
+    {
+        since = clock;
+        if (turns.Count < minStartTurns) return false;
+        scratchTurns.Clear();
+        scratchTurns.AddRange(turns);
+        float sum = 0f, abs = 0f;
+        for (int i = scratchTurns.Count - 1; i >= 0; i--)
+        {
+            sum += scratchTurns[i].degrees;
+            abs += Mathf.Abs(scratchTurns[i].degrees);
+            if (scratchTurns.Count - i < minStartTurns) continue;
+            if (Mathf.Abs(sum) >= need && Mathf.Abs(sum) >= minConsistency * abs)
+            {
+                since = scratchTurns[i].start;
+                return true;
+            }
+        }
+        return false;
     }
 
     // signed sum of the turns made in the last `seconds`
