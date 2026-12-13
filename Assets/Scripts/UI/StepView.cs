@@ -1,4 +1,4 @@
-﻿using TMPro;
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -16,6 +16,10 @@ public class StepView : MonoBehaviour
     [SerializeField] bool showTimingMs;    // adds "+12 ms" to hits; handy while calibrating
     [Tooltip("Swipes show just their arrow, in the action color, this much bigger than the badge (no circle).")]
     [SerializeField, Min(0.1f)] float swipeArrowScale = 2f;
+    [Tooltip("On: swipes show just a big arrow (no badge). Off: swipes get a badge like every other step.")]
+    [SerializeField] bool swipeArrowOnly = true;
+    [Tooltip("Optional: the step's content, scaled up while it's the next thing to do (see Emphasize).")]
+    [SerializeField] RectTransform emphasisRoot;
 
     public Note Note { get; private set; }
     public RectTransform Rect { get; private set; }
@@ -30,7 +34,7 @@ public class StepView : MonoBehaviour
         Rect.pivot = new Vector2(0.5f, 0.5f);
 
         // swipes: a big solid arrow pointing the way to swipe, no badge; other steps: an icon on a colored badge
-        bool arrow = note.IsSwipe && style.icon != null;
+        bool arrow = swipeArrowOnly && note.IsSwipe && style.icon != null;
         if (badge)
         {
             badge.color = style.color;
@@ -44,7 +48,7 @@ public class StepView : MonoBehaviour
             icon.preserveAspect = true;
             icon.rectTransform.localScale = ActionStyles.IconScale(note) * (arrow ? swipeArrowScale : 1f);
         }
-        if (label) label.text = style.label;
+        if (label) label.text = note.IsSwipe ? $"{style.label} {ActionStyles.Arrow(note.direction)}" : style.label;
         if (stationHint)
         {
             // swipes always say where the food goes; other steps name the station when it changes
@@ -56,6 +60,14 @@ public class StepView : MonoBehaviour
         if (hitMark) hitMark.SetActive(false);
         if (missMark) missMark.SetActive(false);
         if (judgement) judgement.text = "";
+    }
+
+    // 0 = normal, 1 = fully emphasized (the next step, about to be due)
+    public void Emphasize(float amount, float maxScale)
+    {
+        if (emphasisRoot == null) return;
+        float s = Mathf.Lerp(1f, maxScale, Mathf.Clamp01(amount));
+        emphasisRoot.localScale = new Vector3(s, s, 1f);
     }
 
     public void ShowResult(ActionStyles styles)

@@ -4,8 +4,9 @@ using UnityEngine;
 // A whole ingredient on the cutting board (a cucumber, an apple...) that the knife slices up.
 //
 // It can be sliced anywhere (Blade decides where the knife came down): the piece there splits in two exactly
-// there (AxisSlicer). Its evenly spaced guide lines, drawn as rings in the order's color, are only a
-// suggestion: each cut removes the guide line nearest to it.
+// there (AxisSlicer). When it's time to chop, every piece glows white (SetGlow, driven by the CuttingStation).
+// Optional evenly spaced guide rings (Settings.showGuideLines, off by default) are only a suggestion: each cut
+// removes the guide line nearest to it.
 // Pieces keep the ingredient's local frame (the axis is local X), so the remaining lines stay put on them even
 // as they move. After its first cut the pieces are physics bodies: they fall apart a little and settle on the
 // board. A chop swipe takes every piece (cut or not) off the board: TakePieces.
@@ -46,6 +47,10 @@ public class SliceableIngredient : MonoBehaviour
         public Material skinMaterial;
         [Tooltip("Material for the cut faces (URP Lit; colored per ingredient).")]
         public Material fleshMaterial;
+        [Tooltip("Draw the evenly spaced guide rings. Off: no rings; the ingredient glows (Glow Material) when it's time to chop, and can be cut anywhere.")]
+        public bool showGuideLines = false;
+        [Tooltip("Additive glow shell drawn over the pieces when a chop is coming (e.g. Art/Chop/IngredientGlow).")]
+        public Material glowMaterial;
         [Tooltip("Vertex-colored, transparent material for the cut lines (e.g. Art/Swipe/SwipeTrail).")]
         public Material lineMaterial;
         [Min(0.0005f)] public float lineWidth = 0.005f;
@@ -56,8 +61,12 @@ public class SliceableIngredient : MonoBehaviour
         [Min(0.005f)] public float minCutSpacing = 0.035f;
         public string pieceLayer = "Fragment";
         [Min(0.01f)] public float pieceMass = 0.2f;
-        [Tooltip("m/s pushing the two sides of a cut apart.")]
-        [Min(0f)] public float separationSpeed = 0.12f;
+        [Tooltip("m/s pushing the two sides of a cut apart (the smaller side, the slice coming off, gets most of it).")]
+        [Min(0f)] public float separationSpeed = 0.45f;
+        [Tooltip("m/s upward kick on the slice coming off, so it visibly hops away.")]
+        [Min(0f)] public float cutPop = 0.25f;
+        [Tooltip("rad/s the slice coming off tips outward with, so it falls away from the rest.")]
+        [Min(0f)] public float sliceTip = 7f;
         [Tooltip("Friction for the pieces, so slices don't skate or roll off the board.")]
         public PhysicsMaterial pieceMaterial;
     }
@@ -91,7 +100,7 @@ public class SliceableIngredient : MonoBehaviour
         for (int i = 0; i < cuts; i++)
         {
             var line = new Line { piece = whole, x = type.CutX(i, cuts) };
-            line.ring = MakeRing(whole.transform, line.x);
+            if (s.showGuideLines) line.ring = MakeRing(whole.transform, line.x);
             lines.Add(line);
         }
         UpdateLines();
@@ -165,6 +174,17 @@ public class SliceableIngredient : MonoBehaviour
         }
     }
 
+    // ---------- Glow ----------
+
+    public float Glow { get; private set; }
+
+    // lights every piece up in white (0 = off .. 1 = full): it's time to chop
+    public void SetGlow(float amount)
+    {
+        Glow = amount;
+        foreach (SlicePiece p in pieces) if (p != null) p.SetGlow(amount);
+    }
+
     // ---------- Slicing ----------
 
     // a piece thinner than this (meters) can't be made: a cut right at a piece's end doesn't slice anything
@@ -210,10 +230,21 @@ public class SliceableIngredient : MonoBehaviour
 
         // after the first cut the whole ingredient comes alive; then the two sides push apart a little
         if (firstCut) foreach (SlicePiece p in pieces) p.MakeDynamic(Vector3.zero);
+        // the two sides come apart so the cut reads clearly: the smaller one (the slice) hops off and tips away
+        // from the rest, the bigger one is only nudged back
         Vector3 axis = piece.transform.TransformDirection(Vector3.right);
         Vector3 inherited = piece.Body.isKinematic ? Vector3.zero : piece.Body.linearVelocity;
-        piece.MakeDynamic(inherited - axis * settings.separationSpeed * 0.5f);
-        high.MakeDynamic(inherited + axis * settings.separationSpeed * 0.5f);
+        float lowLength = x - piece.X0, highLength = high.X1 - x;
+        float lowShare = Mathf.Clamp(highLength / (lowLength + highLength), 0.2f, 0.8f); // shorter side moves more
+        bool lowIsSlice = lowLength < highLength;
+        SlicePiece slice = lowIsSlice ? piece : high;
+        Vector3 outward = lowIsSlice ? -axis : axis; // the way the slice goes
+
+        Vector3 up = Vector3.up * settings.cutPop;
+        piece.MakeDynamic(inherited - axis * settings.separationSpeed * lowShare + (lowIsSlice ? up : Vector3.zero));
+        high.MakeDynamic(inherited + axis * settings.separationSpeed * (1f - lowShare) + (lowIsSlice ? Vector3.zero : up));
+        // tip over outward: top away from the rest, so its cut face turns toward the gap
+        slice.Body.angularVelocity = Vector3.Cross(Vector3.up, outward).normalized * settings.sliceTip;
         return true;
     }
 

@@ -8,6 +8,8 @@ using Random = UnityEngine.Random;
 //        turning with the soup when the player stirs (they ride the swirl pivot).
 //   Done: when a stir note is completed, that order's pieces swirl into the middle and sink into the soup
 //        (with a golden ring and a gulp), a clear "it's cooked" signal. They're kept, hidden, for serving.
+//        A missed stir sinks them too, quietly (no ring or gulp), and anything of an order still floating when
+//        the order finishes sinks then, so nothing is left bobbing in the pot after its recipe is over.
 //   Out: once a pot recipe is finished, a waiter collects: Scoop() flings a blob of soup and that order's
 //        pieces (sunk or still floating) out of the pot into the waiter's bowl.
 // The pot's contents are only visuals: nothing here affects stirring.
@@ -57,12 +59,18 @@ public class PotContents : IngredientTarget
     readonly List<Absorbed> absorbed = new(); // sinking in, or sunk and hidden, waiting to be served
     readonly List<(float time, Vector3 pos, float size)> rings = new();
     int inFlight;                 // pieces on their way into the pot
-    int cookedUpTo = -1;          // orders (by ticket id) whose stir is done: their pieces sink in when they land
-    Ticket absorbPending;         // stir done; waiting for the order's pieces to land
+    int cookedUpTo = -1;          // orders (by ticket id) whose stir is over (hit or missed): their pieces sink in when they land
+    Ticket absorbPending;         // stir over; waiting for the order's pieces to land
+    bool absorbPendingBig;        // the stir was completed (golden ring and gulp) rather than missed
     float absorbRequested;
 
     // the waiter collected soup from the pot
     public event Action Scooped;
+    // a solid piece landed in the soup (PotStirColor tints the soup toward its color)
+    public event Action<Transform> PieceLanded;
+
+    // the soup's current color (set by PotStirColor); scooped blobs take it on. Alpha 0 = keep the material's.
+    public Color SoupTint { get; set; }
 
     public Vector3 Center => surface != null ? surface.position : pot.transform.position;
     public Vector3 Up => pot != null ? pot.Up : transform.up;
@@ -83,21 +91,50 @@ public class PotContents : IngredientTarget
     protected override void OnEnable()
     {
         base.OnEnable();
-        if (conductor != null) conductor.NoteHit += OnNoteHit;
+        if (conductor != null)
+        {
+            conductor.NoteHit += OnNoteHit;
+            conductor.NoteMissed += OnNoteMissed;
+            conductor.TicketFinished += OnTicketFinished;
+        }
     }
 
     protected override void OnDisable()
     {
         base.OnDisable();
-        if (conductor != null) conductor.NoteHit -= OnNoteHit;
+        if (conductor != null)
+        {
+            conductor.NoteHit -= OnNoteHit;
+            conductor.NoteMissed -= OnNoteMissed;
+            conductor.TicketFinished -= OnTicketFinished;
+        }
     }
 
-    void OnNoteHit(Note note, double delta)
+    void OnNoteHit(Note note, double delta) => StirOver(note, true);
+    void OnNoteMissed(Note note) => StirOver(note, false);
+
+    // the stir is over either way: the order's pieces sink in (with a fanfare only if it was completed)
+    void StirOver(Note note, bool completed)
     {
         if (note.type != ActionType.Stir || note.ticket == null) return;
+        // a later stir of the same order still to come: keep the pieces floating for it
+        foreach (Note n in note.ticket.notes)
+            if (n != note && n.type == ActionType.Stir && !n.judged) return;
+
+        if (absorbPending != null && absorbPending != note.ticket) Absorb(absorbPending, absorbPendingBig);
         cookedUpTo = Mathf.Max(cookedUpTo, note.ticket.id);
         absorbPending = note.ticket;
+        absorbPendingBig = completed;
         absorbRequested = Time.time;
+    }
+
+    // the recipe is over: nothing of it should still be floating around
+    void OnTicketFinished(Ticket ticket)
+    {
+        if (ticket == null) return;
+        cookedUpTo = Mathf.Max(cookedUpTo, ticket.id);
+        if (absorbPending != null && absorbPending.id <= ticket.id) return; // about to sink anyway
+        AbsorbPieces(id => Belongs(id, ticket), 0f, false);
     }
 
     // ---------- In ----------
@@ -135,7 +172,9 @@ public class PotContents : IngredientTarget
             ticketId = ticketId,
         });
 
-        // a straggler for an order that's already cooked (and its big moment has passed): it sinks in on its own
+        PieceLanded?.Invoke(piece);
+
+        // a straggler for an order whose stir is already over (and its big moment has passed): it sinks in on its own
         if (absorbPending == null && ticketId <= cookedUpTo && ticketId >= 0)
             AbsorbPieces(id => id == ticketId, 0.15f, false);
 
@@ -157,7 +196,8 @@ public class PotContents : IngredientTarget
     {
         if (into == null) return 0f;
 
-        IngredientFlight.Launch(CreateBlob(Center + Up * 0.01f), into, true, 0f, soupTrailColor, scoopFlight);
+        Color trail = SoupTint.a > 0f ? new Color(SoupTint.r, SoupTint.g, SoupTint.b, 1f) : soupTrailColor;
+        IngredientFlight.Launch(CreateBlob(Center + Up * 0.01f), into, true, 0f, trail, scoopFlight);
 
         int launched = 0;
         Scooped?.Invoke();
@@ -194,6 +234,15 @@ public class PotContents : IngredientTarget
         Destroy(go.GetComponent<Collider>());
         var r = go.GetComponent<Renderer>();
         if (soupMaterial != null) r.sharedMaterial = soupMaterial;
+        if (SoupTint.a > 0f)
+        {
+            var tint = new MaterialPropertyBlock();
+            Color c = SoupTint;
+            c.a = 1f;
+            tint.SetColor("_BaseColor", c);
+            tint.SetColor("_Color", c);
+            r.SetPropertyBlock(tint);
+        }
         r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         go.transform.SetPositionAndRotation(position, Quaternion.identity);
         go.transform.localScale = Vector3.one * blobSize;
@@ -203,7 +252,7 @@ public class PotContents : IngredientTarget
     // ---------- Stir complete ----------
 
     // the order's floating pieces (and any earlier leftovers) swirl into the middle and sink out of sight
-    public void Absorb(Ticket ticket) => AbsorbPieces(id => Belongs(id, ticket), 0f, true);
+    public void Absorb(Ticket ticket, bool big = true) => AbsorbPieces(id => Belongs(id, ticket), 0f, big);
 
     void AbsorbPieces(Predicate<int> which, float delay, bool big)
     {
@@ -286,7 +335,7 @@ public class PotContents : IngredientTarget
         {
             Ticket t = absorbPending;
             absorbPending = null;
-            Absorb(t);
+            Absorb(t, absorbPendingBig);
         }
         UpdateAbsorbing(now);
         for (int i = floating.Count - 1; i >= 0; i--)

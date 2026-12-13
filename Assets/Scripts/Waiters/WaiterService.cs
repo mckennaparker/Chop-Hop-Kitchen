@@ -10,6 +10,9 @@ using UnityEngine;
 //                                            flung out of the pot into it.
 //   plated recipe (ends with a right swipe): the finished plate hops onto the tray and a fresh plate pops
 //                                            onto the station.
+// Recipes that end with a finishing move (a flick into the bowl, a smacked plate) get their waiter early: it
+// comes out when the order shows up on the rail and stands ready behind the station, so the player has someone
+// to send the food to. If the move is missed, the waiter collects the plain way once the order is over.
 // Waiters never reach into a station. An order is served if its last step was hit, or if any of its
 // ingredients made it to the pot / plate. Waiters for the same station take turns: a later one waits at its
 // last path point until the spot is free.
@@ -42,6 +45,14 @@ public class WaiterService : MonoBehaviour
     [SerializeField] PlatingStation plating;
     [SerializeField] Route plateRoute = new();
 
+    [Header("Finishers")]
+    [Tooltip("Catches smacked plates and hands back missed ones (on the plating station).")]
+    [SerializeField] PlateToss plateToss;
+    [Tooltip("Seconds a waiter waits after a missed finish before collecting anyway (lets a missed plate drop back down).")]
+    [SerializeField, Min(0f)] float missPause = 0.45f;
+    [Tooltip("Longest a waiter waits for a smacked plate to arrive (seconds).")]
+    [SerializeField, Min(0.1f)] float deliveryTimeout = 2.5f;
+
     [Header("Timing")]
     [Tooltip("Seconds after the order's last step before the waiter sets off.")]
     [SerializeField, Min(0f)] float dispatchDelay = 0.1f;
@@ -62,9 +73,14 @@ public class WaiterService : MonoBehaviour
 
     readonly List<Waiter> active = new();
     readonly HashSet<Ticket> dispatched = new();
+    readonly Dictionary<Ticket, Waiter> ready = new(); // finisher orders: the waiter standing ready to receive
+    readonly HashSet<Ticket> flicked = new();          // soup orders whose flick hit
     AudioSource bell;
 
     public int ActiveCount => active.Count;
+
+    // the waiter standing ready behind the station for this order's finishing move; null until they're in place
+    public Waiter Receiver(Ticket ticket) => ticket != null && ready.TryGetValue(ticket, out Waiter w) ? w : null;
 
     void Awake() => bell = FeedbackUtil.CreateSource(transform, "Order up", false, 0f);
 
@@ -73,6 +89,7 @@ public class WaiterService : MonoBehaviour
         if (conductor == null) return;
         conductor.NoteHit += OnNoteHit;
         conductor.NoteMissed += OnNoteMissed;
+        conductor.TicketQueued += OnTicketQueued;
         conductor.SongStarted += ResetAll;
     }
 
@@ -81,10 +98,31 @@ public class WaiterService : MonoBehaviour
         if (conductor == null) return;
         conductor.NoteHit -= OnNoteHit;
         conductor.NoteMissed -= OnNoteMissed;
+        conductor.TicketQueued -= OnTicketQueued;
         conductor.SongStarted -= ResetAll;
     }
 
-    void OnNoteHit(Note note, double delta) => OnJudged(note);
+    void OnNoteHit(Note note, double delta)
+    {
+        if (note.type == ActionType.Flick && note.ticket != null) flicked.Add(note.ticket);
+        OnJudged(note);
+    }
+
+    // a finisher order: its waiter sets off now, to be standing ready by the finishing move
+    void OnTicketQueued(Ticket ticket)
+    {
+        if (!ticket.HasFinisher || waiterPrefab == null || dispatched.Contains(ticket)) return;
+        if (ticket.serve == ServeKind.Pot && pot != null && bowlPrefab != null)
+        {
+            dispatched.Add(ticket);
+            StartCoroutine(FinishSoup(ticket));
+        }
+        else if (ticket.serve == ServeKind.Plate && plating != null)
+        {
+            dispatched.Add(ticket);
+            StartCoroutine(FinishPlate(ticket));
+        }
+    }
     void OnNoteMissed(Note note) => OnJudged(note);
 
     void OnJudged(Note note)
@@ -141,7 +179,82 @@ public class WaiterService : MonoBehaviour
         yield return Leave(waiter, route);
     }
 
+    // finisher: stands ready with a bowl until the flick, then the soup is flung into it
+    IEnumerator FinishSoup(Ticket ticket)
+    {
+        Route route = potRoute;
+        int turn = route.issued++;
+        Waiter waiter = Spawn(route);
+        if (waiter == null) { route.serving++; yield break; }
+        SoupBowl bowl = Instantiate(bowlPrefab);
+        waiter.PlaceOnTray(bowl.transform);
+
+        yield return Approach(waiter, route, turn, pot.Center);
+        ready[ticket] = waiter;
+        while (!flicked.Contains(ticket) && !ticket.IsFinished) yield return null;
+
+        int pieces = pot.CountFor(ticket);
+        if (flicked.Contains(ticket))
+        {
+            if (orderUpClip != null) bell.PlayOneShot(orderUpClip, orderUpVolume);
+            float landing = pot.Scoop(ticket, bowl);
+            if (showDebugLogs) Debug.Log($"[{conductor.SongTime:F2}s] Order #{ticket.id}: soup flicked into the bowl with {pieces} pieces", this);
+            yield return new WaitForSeconds(landing);
+            waiter.Bump();
+        }
+        else if (pieces > 0)
+        {
+            yield return new WaitForSeconds(missPause);
+            float landing = pot.Scoop(ticket, bowl);
+            if (showDebugLogs) Debug.Log($"[{conductor.SongTime:F2}s] Order #{ticket.id}: flick missed, waiter scooped soup with {pieces} pieces", this);
+            yield return new WaitForSeconds(landing);
+            waiter.Bump();
+        }
+        else if (showDebugLogs) Debug.Log($"[{conductor.SongTime:F2}s] Order #{ticket.id}: nothing to serve, waiter leaves empty-handed", this);
+
+        yield return new WaitForSeconds(collectedPause);
+        ready.Remove(ticket);
+        yield return Leave(waiter, route);
+    }
+
     // ---------- Plate ----------
+
+    // finisher: stands ready until the plate is smacked over (PlateToss flies it onto the tray)
+    IEnumerator FinishPlate(Ticket ticket)
+    {
+        Route route = plateRoute;
+        int turn = route.issued++;
+        Waiter waiter = Spawn(route);
+        if (waiter == null) { route.serving++; yield break; }
+
+        yield return Approach(waiter, route, turn, plating.transform.position);
+        ready[ticket] = waiter;
+        bool Smacked() => plateToss != null && plateToss.Launched(ticket);
+        while (!ticket.IsFinished && !Smacked()) yield return null;
+
+        if (Smacked())
+        {
+            for (float t = 0f; !plateToss.Delivered(ticket) && t < deliveryTimeout; t += Time.deltaTime) yield return null;
+            if (orderUpClip != null) bell.PlayOneShot(orderUpClip, orderUpVolume);
+            if (showDebugLogs) Debug.Log($"[{conductor.SongTime:F2}s] Order #{ticket.id}: smacked plate caught", this);
+        }
+        else
+        {
+            // missed: let a tossed plate drop back down, then collect it (or the plate still on the station)
+            yield return new WaitForSeconds(missPause);
+            Transform dish = plateToss != null ? plateToss.Recover(ticket) : null;
+            int pieces = plating.CountFor(ticket);
+            if (dish == null && pieces > 0) dish = plating.TakePlate(ticket);
+            if (showDebugLogs) Debug.Log($"[{conductor.SongTime:F2}s] Order #{ticket.id}: finish missed, waiter {(dish != null ? "collects the plate" : "leaves empty-handed")}", this);
+            if (dish != null) yield return waiter.Catch(dish, catchTime, catchArc);
+            plating.PlacePlate(plating.NewPlate());
+        }
+
+        yield return new WaitForSeconds(collectedPause);
+        ready.Remove(ticket);
+        yield return Leave(waiter, route);
+    }
+
 
     IEnumerator ServePlate(Ticket ticket)
     {
@@ -226,6 +339,8 @@ public class WaiterService : MonoBehaviour
         foreach (Waiter w in active) if (w != null) Destroy(w.gameObject);
         active.Clear();
         dispatched.Clear();
+        ready.Clear();
+        flicked.Clear();
         potRoute.issued = potRoute.serving = 0;
         plateRoute.issued = plateRoute.serving = 0;
     }

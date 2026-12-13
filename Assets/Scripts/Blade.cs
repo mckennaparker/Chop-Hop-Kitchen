@@ -2,9 +2,8 @@ using UnityEngine;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 
 // The knife's sharp edge. Cuts two kinds of things:
-//   SliceableIngredient (a cucumber, an apple...): chopping down into it from above near one of its cut lines
-//     (within Line Leniency) slices it at that line once the edge is past its middle. The line the edge is
-//     lined up with lights up. One chop per stroke: lift the edge back out to chop again.
+//   SliceableIngredient (a cucumber, an apple...): chopping down into it from above, anywhere along it, slices it
+//     exactly there once the edge is deep enough. One chop per stroke: lift the edge back up to chop again.
 //   Cuttable (the old spheres, still used by some test scenes): cut by sweeping the edge through them.
 // Each cut is a Chop action for the Conductor, which judges its timing.
 public class Blade : MonoBehaviour
@@ -25,6 +24,10 @@ public class Blade : MonoBehaviour
     [SerializeField, Range(-1f, 1f)] float entryHeight = 0.3f;
     [Tooltip("After a chop, lifting the edge back up to this height (same scale) readies the next chop, without having to lift it clear of the ingredient.")]
     [SerializeField, Range(-1f, 1.2f)] float rearmHeight = 0.5f;
+    [Tooltip("A chop has to be coming DOWN: the edge's downward speed must be at least this many times its sideways speed when it lands. Keeps a sweep across the board (a swipe) from chopping the pieces it passes over.")]
+    [SerializeField, Min(0f)] float chopSteepness = 0.7f;
+    [Tooltip("...and this many times while a swipe is due and no chop is: then the knife is almost certainly sweeping.")]
+    [SerializeField, Min(0f)] float swipeTimeSteepness = 1.5f;
     [Tooltip("Log each chop and why one didn't count (diagnostics).")]
     [SerializeField] bool showDebugLogs;
     [Tooltip("While the edge is within this height (meters) above an ingredient, the guide line nearest to it lights up: the one a cut there uses up.")]
@@ -41,8 +44,10 @@ public class Blade : MonoBehaviour
 
     XRGrabInteractable grab;
     Vector3 prevA, prevB;
+    Vector3 edgeVelocity; // the edge's middle, smoothed (world, m/s)
 
     public Transform EdgeBase => edgeBase;
+    public float LastChopTime { get; private set; } = -10f; // Time.time of the last chop (sliced or not)
     public Transform EdgeTip => edgeTip;
     bool hasPrev;
 
@@ -64,6 +69,9 @@ public class Blade : MonoBehaviour
             prevA = a; prevB = b; hasPrev = true;
             return;
         }
+
+        float dt = Mathf.Max(Time.deltaTime, 1e-4f);
+        edgeVelocity = Vector3.Lerp(edgeVelocity, ((a + b) - (prevA + prevB)) * 0.5f / dt, 0.6f);
 
         bool held = grab != null && grab.isSelected;
         UpdateSlicing(a, b, held);
@@ -154,10 +162,12 @@ public class Blade : MonoBehaviour
 
     bool insideIngredient; // the edge is in an ingredient (any)
     bool chopArmed;        // ...and came in from above: going deep enough is a chop
+    bool wasAbove;         // last sample the edge was over an ingredient, above it (a fast chop can skip the entry height)
 
     struct Contact
     {
         public bool inside;           // the edge is within the ingredient here
+        public bool above;            // ...or not, but right over one (within Highlight Height above it)
         public float depth;           // edge height relative to the ingredient's axis, in radii (1 = top)
         public SliceableIngredient ingredient;
         public SlicePiece piece;      // where the edge is
@@ -171,7 +181,7 @@ public class Blade : MonoBehaviour
 
         if (!held)
         {
-            insideIngredient = chopArmed = false;
+            insideIngredient = chopArmed = wasAbove = false;
             foreach (var ing in all) ing.Highlight(null);
             return;
         }
@@ -187,12 +197,16 @@ public class Blade : MonoBehaviour
             if (!c.inside)
             {
                 insideIngredient = chopArmed = false; // out: the next chop can start
+                wasAbove = c.above;
                 continue;
             }
             if (!insideIngredient)
             {
                 insideIngredient = true;
-                chopArmed = c.depth >= entryHeight; // came in from above (not sliding in from the side)
+                // came in from above (not sliding in from the side): high enough, or right over it a moment ago
+                // (a fast chop can be deep by its first sample inside)
+                chopArmed = c.depth >= entryHeight || wasAbove;
+                wasAbove = false;
                 if (chopArmed) Pulse(cutStartAmplitude, cutStartDuration);
                 else if (showDebugLogs) Debug.Log($"[Chop] {Stamp} edge entered the {c.ingredient.Type.name} low (at {c.depth:F2} of its radius, needs {entryHeight:F2} or higher): from the side, not a chop", this);
             }
@@ -204,6 +218,8 @@ public class Blade : MonoBehaviour
             if (chopArmed && c.depth <= chopDepth)
             {
                 chopArmed = false; // one chop per stroke, cut exactly where it lands: guides are only a suggestion
+                if (!ComingDown(c)) break;
+                LastChopTime = Time.time;
                 bool sliced = c.ingredient.CutAt(c.piece, c.x);
                 Pulse(sliced ? chopAmplitude : cutStartAmplitude, chopDuration);
                 bool hit = conductor != null && conductor.RegisterAction(ActionType.Chop);
@@ -212,6 +228,21 @@ public class Blade : MonoBehaviour
                 break;
             }
         }
+    }
+
+    // a chop is the knife coming down onto the ingredient; the edge sliding across it (sweeping the pieces off
+    // the board) isn't, even if it dips in from above
+    bool ComingDown(Contact c)
+    {
+        float down = -edgeVelocity.y;
+        float sideways = new Vector2(edgeVelocity.x, edgeVelocity.z).magnitude;
+        bool swipeTime = conductor != null && conductor.IsPlaying && conductor.DueSwipe() != null
+                      && conductor.DueNote(ActionType.Chop) == null;
+        float steepness = swipeTime ? swipeTimeSteepness : chopSteepness;
+        if (down >= steepness * sideways) return true;
+        if (showDebugLogs)
+            Debug.Log($"[Chop] {Stamp} edge went through the {c.ingredient.Type.name} sideways ({sideways:F2} m/s across, {down:F2} m/s down, needs {steepness:F1}x{(swipeTime ? " while a swipe is due" : "")}): a sweep, not a chop", this);
+        return false;
     }
 
     string Stamp => conductor != null ? $"song {conductor.SongTime:F2}s, frame {Time.unscaledDeltaTime * 1000f:F0}ms," : "";
@@ -257,7 +288,11 @@ public class Blade : MonoBehaviour
                 }
 
                 bool inside = over && h <= r * 1.05f && h >= -r * 1.6f;
-                if (!inside) continue;
+                if (!inside)
+                {
+                    if (over && h > r && h <= r + highlightHeight) best.above = true;
+                    continue;
+                }
                 float depth = h / r;
                 if (!best.inside || depth < best.depth)
                 {
@@ -305,6 +340,7 @@ public class Blade : MonoBehaviour
     {
         Vector3 normal = Vector3.Cross(edgeDir, c.bladeSweep).normalized;
         c.Cut(edgePoint, normal);     // Cut() clears the blade state itself
+        LastChopTime = Time.time;
         Pulse(chopAmplitude, chopDuration);
         if (conductor != null) conductor.RegisterAction(ActionType.Chop);
     }
